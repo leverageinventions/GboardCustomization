@@ -47,14 +47,14 @@ private object PanelColors {
     const val LIGHT_CARD_BACKGROUND         = 0xFFD1D3D9 // Main floating card background
     const val LIGHT_CARD_STROKE             = 0xFFD1D3D9 // Main floating card 1dp border
     const val LIGHT_TILE_BACKGROUND         = 0xFFFFFFFF // Text snippet buttons & inactive group tabs
-    const val LIGHT_TILE_STROKE             = 0xFFFFFFFF // Border of snippet buttons & inactive tabs
+    const val LIGHT_TILE_STROKE             = 0x00000000 // Border of snippet buttons & inactive tabs
     const val LIGHT_JS_TILE_BACKGROUND      = 0xFFABB0BA // QuickJS script buttons background
-    const val LIGHT_JS_TILE_STROKE          = 0xFFABB0BA // QuickJS buttons & active group tab border
-    const val LIGHT_JS_BADGE_BACKGROUND     = 0xFF3871E0 // JS badge & active group tab background
-    const val LIGHT_JS_BADGE_TEXT           = 0xFFFFFFFF // JS badge & active group tab label text
+    const val LIGHT_JS_TILE_STROKE          = 0x00000000 // QuickJS buttons & active group tab border
+    const val LIGHT_JS_BADGE_BACKGROUND     = 0x00000000 // JS badge & active group tab background
+    const val LIGHT_JS_BADGE_TEXT           = 0x00000000 // JS badge & active group tab label text
     const val LIGHT_HEADER_AND_PRIMARY_TEXT = 0xFF000000 // Shared by headerText & primaryText in light mode
     const val LIGHT_SECONDARY_TEXT          = 0xFF51555B // Secondary text & inactive group tab labels
-    const val LIGHT_ACCENT                  = 0xFF475D92 // Accent tint
+    const val LIGHT_ACCENT                  = 0xFF3871E0 // Accent tint
     const val LIGHT_RIPPLE                  = 0x22000000 // Touch ripple feedback
 }
 
