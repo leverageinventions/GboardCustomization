@@ -54,7 +54,7 @@ private object PanelColors {
     const val LIGHT_JS_BADGE_TEXT           = 0x00000000 // JS badge & active group tab label text
     const val LIGHT_HEADER_AND_PRIMARY_TEXT = 0xFF000000 // Shared by headerText & primaryText in light mode
     const val LIGHT_SECONDARY_TEXT          = 0xFF51555B // Secondary text & inactive group tab labels
-    const val LIGHT_ACCENT                  = 0xFF3871E0 // Accent tint
+    const val LIGHT_ACCENT                  = 0xFF000000 // Accent tint
     const val LIGHT_RIPPLE                  = 0x22000000 // Touch ripple feedback
 }
 
