@@ -43,7 +43,7 @@ private object PanelColors {
     const val DARK_RIPPLE              = 0x33FFFFFF // Touch ripple feedback
 
     // --- Light Mode ---
-    const val LIGHT_SCRIM                   = 0x33000000 // Dimmed overlay behind the floating panel
+    const val LIGHT_SCRIM                   = 0x99000000 // Dimmed overlay behind the floating panel
     const val LIGHT_CARD_BACKGROUND         = 0xFFD1D3D9 // Main floating card background
     const val LIGHT_CARD_STROKE             = 0xFFD1D3D9 // Main floating card 1dp border
     const val LIGHT_TILE_BACKGROUND         = 0xFFFFFFFF // Text snippet buttons & inactive group tabs
