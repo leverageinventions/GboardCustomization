@@ -3,6 +3,7 @@ package com.custom.gboard
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
+import app.morphe.patcher.patch.Compatibility
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
@@ -100,7 +101,12 @@ val snippetsPanelThemePatch = patch(
     description = "Replaces hardcoded ARGB colors in the GboardWu Snippets & Scripts floating panel.",
     default = true,
 ) {
-    compatibleWith(GBOARD_PACKAGE)
+    compatibleWith(
+        Compatibility(
+            name = "Gboard",
+            packageName = GBOARD_PACKAGE,
+        ),
+    )
 
     // Runs after all other patches and extensions have been merged into the DEX class pool.
     finalize {
