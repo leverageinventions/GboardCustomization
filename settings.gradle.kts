@@ -1,4 +1,4 @@
-rootProject.name = "gboard-snippets-theme-patch"
+rootProject.name = "GboardCustomization"
 
 dependencyResolutionManagement {
     repositories {
