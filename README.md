@@ -19,7 +19,7 @@ During Morphe's `finalize` phase—after all patches and extensions are merged�
 
 1. Open **Morphe Manager → Settings → Sources**.
 2. Add this repository's raw `patches-bundle.json` URL alongside `jasonwu1994/Gboard-patches`:
-   `https://raw.githubusercontent.com/<YOUR_USERNAME>/Gboard-morphe/main/patches-bundle.json`
+   `https://raw.githubusercontent.com/leverageinventions/Gboard-morphe/main/patches-bundle.json`
 3. When patching Gboard, keep all of Jason's patches selected (including **Snippets & Scripts**) and enable **Snippets & Scripts Panel Custom Colors**.
 
 ## License
