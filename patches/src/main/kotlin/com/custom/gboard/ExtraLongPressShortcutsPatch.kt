@@ -32,15 +32,24 @@ private const val IMS_TYPE = "Landroid/inputmethodservice/InputMethodService;"
 private const val INPUT_CONNECTION_TYPE = "Landroid/view/inputmethod/InputConnection;"
 private const val BOOLEAN_SUPPLIER_TYPE = "Ljava/util/function/BooleanSupplier;"
 
-// High bit marker used to route custom KeyEvent codes through GboardEditorActions.perform() to sendKey().
+// Bit flags used to route custom actions inside GboardEditorActions.perform().
 private const val KEY_EVENT_DISPATCH_FLAG = 0x40000000
+private const val SPECIAL_ACTION_FLAG = 0x20000000
+
+// Direct InputConnection special actions.
+private const val SPECIAL_INSERT_TAB = SPECIAL_ACTION_FLAG or 0x1
+private const val SPECIAL_DOC_START = SPECIAL_ACTION_FLAG or 0x2
+private const val SPECIAL_DOC_END = SPECIAL_ACTION_FLAG or 0x3
 
 // Android KeyEvent keycodes and ContextMenu IDs.
-private const val KEYCODE_TAB = 61
+private const val KEYCODE_ESCAPE = 111
 private const val KEYCODE_FORWARD_DEL = 112
 private const val KEYCODE_MOVE_HOME = 122
-private const val KEYCODE_MOVE_END = 123
+private const val CONTEXT_MENU_PASTE = 0x01020022              // android.R.id.paste
 private const val CONTEXT_MENU_PASTE_AS_PLAIN_TEXT = 0x01020031 // android.R.id.pasteAsPlainText
+
+// Native Gboard drawable resource ID for the Paste icon.
+private const val GBOARD_PASTE_ICON_RES_ID = 0x7f08042e
 
 private data class ExtraShortcut(
     val letter: String,
@@ -51,10 +60,8 @@ private data class ExtraShortcut(
 )
 
 /**
- * Editable table of extra long-press shortcuts.
- * Avoid reusing Jason's default letters (a, z, c, x, v, y) and keep each actionCode unique.
- * To add more KeyEvent actions later (e.g. DPAD arrows: 19=UP, 20=DOWN, 21=LEFT, 22=RIGHT),
- * append a new ExtraShortcut entry using (KEY_EVENT_DISPATCH_FLAG or keyCode).
+ * Editable table of extra and overridden long-press shortcuts.
+ * Edit labels or letters freely; keep each actionCode unique.
  */
 private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
@@ -64,28 +71,47 @@ private val EXTRA_SHORTCUTS = listOf(
         dispatchId = KEY_EVENT_DISPATCH_FLAG or KEYCODE_MOVE_HOME,
     ),
     ExtraShortcut(
-        letter = "e",
+        letter = "b",
         actionCode = -0x27b1,
-        label = "⇥",
-        dispatchId = KEY_EVENT_DISPATCH_FLAG or KEYCODE_MOVE_END,
+        label = "⤒",
+        dispatchId = SPECIAL_DOC_START,
+    ),
+    ExtraShortcut(
+        letter = "e",
+        actionCode = -0x27b2,
+        label = "⤓",
+        dispatchId = SPECIAL_DOC_END,
     ),
     ExtraShortcut(
         letter = "t",
-        actionCode = -0x27b2,
-        label = "↹",
-        dispatchId = KEY_EVENT_DISPATCH_FLAG or KEYCODE_TAB,
-    ),
-    ExtraShortcut(
-        letter = "b",
         actionCode = -0x27b3,
-        label = "Aa",
-        dispatchId = CONTEXT_MENU_PASTE_AS_PLAIN_TEXT,
+        label = "↹",
+        dispatchId = SPECIAL_INSERT_TAB,
     ),
     ExtraShortcut(
         letter = "d",
         actionCode = -0x27b4,
         label = "⌦",
         dispatchId = KEY_EVENT_DISPATCH_FLAG or KEYCODE_FORWARD_DEL,
+    ),
+    ExtraShortcut(
+        letter = "v",
+        actionCode = -0x2768,
+        label = "Paste",
+        dispatchId = CONTEXT_MENU_PASTE_AS_PLAIN_TEXT,
+        iconResId = GBOARD_PASTE_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "f",
+        actionCode = -0x27b5,
+        label = "Fmt",
+        dispatchId = CONTEXT_MENU_PASTE,
+    ),
+    ExtraShortcut(
+        letter = "q",
+        actionCode = -0x27b6,
+        label = "Esc",
+        dispatchId = KEY_EVENT_DISPATCH_FLAG or KEYCODE_ESCAPE,
     ),
 )
 
@@ -98,7 +124,7 @@ private fun String.escapeSmali(): String =
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds Home (H), End (E), Tab (T), Paste as Plain Text (B), and Forward Delete (D) to GboardWu Long-Press Editing Shortcuts.",
+    description = "Adds Doc Start (B), Doc End (E), Tab (T), Formatted Paste (F), Escape (Q), Home (H), Forward Delete (D), and switches V to Paste as Plain Text.",
     default = true,
 ) {
     compatibleWith(
@@ -266,27 +292,135 @@ val extraLongPressShortcutsPatch = patch(
             }
         }
 
-        // 4. Route KEY_EVENT_DISPATCH_FLAG action IDs in GboardEditorActions.perform() to sendKey().
-        listOf(IMS_TYPE, INPUT_CONNECTION_TYPE).forEach { targetType ->
-            val performMethod = editorActionsClass.methods.firstOrNull { method ->
-                method.name == "perform" &&
-                    method.parameterTypes == listOf(targetType, "I", "Z", BOOLEAN_SUPPLIER_TYPE)
-            } ?: return@forEach
-
-            performMethod.addInstructions(
+        // 4. Add performSpecialAction(...) to GboardEditorActions for Tab, Doc Start, and Doc End.
+        val performSpecialActionMethod = ImmutableMethod(
+            EDITOR_ACTIONS_CLASS,
+            "performSpecialAction",
+            listOf(
+                ImmutableMethodParameter(INPUT_CONNECTION_TYPE, null, "connection"),
+                ImmutableMethodParameter("I", null, "actionId"),
+                ImmutableMethodParameter(BOOLEAN_SUPPLIER_TYPE, null, "isCurrentEditor"),
+            ),
+            "Z",
+            AccessFlags.PRIVATE.value or AccessFlags.STATIC.value,
+            null,
+            null,
+            MutableMethodImplementation(6),
+        ).toMutable().apply {
+            addInstructions(
                 0,
                 """
-                const/high16 v0, ${KEY_EVENT_DISPATCH_FLAG.toSmaliHex()}
-                and-int v0, p1, v0
-                if-eqz v0, :original_perform
-                const/high16 v0, ${KEY_EVENT_DISPATCH_FLAG.toSmaliHex()}
-                xor-int v0, p1, v0
-                invoke-static { p0, v0, p3 }, $EDITOR_ACTIONS_CLASS->sendKey(${targetType}I${BOOLEAN_SUPPLIER_TYPE})Z
+                if-nez p0, :has_connection
+                const/4 v0, 0x0
+                return v0
+
+                :has_connection
+                const v0, ${SPECIAL_INSERT_TAB.toSmaliHex()}
+                if-ne p1, v0, :check_doc_start
+                const/16 v0, 0x9
+                invoke-static { v0 }, Ljava/lang/String;->valueOf(C)Ljava/lang/String;
+                move-result-object v0
+                const/4 v1, 0x1
+                invoke-interface { p0, v0, v1 }, Landroid/view/inputmethod/InputConnection;->commitText(Ljava/lang/CharSequence;I)Z
                 move-result v0
                 return v0
-                :original_perform
+
+                :check_doc_start
+                const v0, ${SPECIAL_DOC_START.toSmaliHex()}
+                if-ne p1, v0, :check_doc_end
+                const/4 v0, 0x0
+                invoke-interface { p0, v0, v0 }, Landroid/view/inputmethod/InputConnection;->setSelection(II)Z
+                move-result v0
+                return v0
+
+                :check_doc_end
+                const v0, ${SPECIAL_DOC_END.toSmaliHex()}
+                if-ne p1, v0, :unknown_action
+                new-instance v0, Landroid/view/inputmethod/ExtractedTextRequest;
+                invoke-direct { v0 }, Landroid/view/inputmethod/ExtractedTextRequest;-><init>()V
+                const/4 v1, 0x0
+                invoke-interface { p0, v0, v1 }, Landroid/view/inputmethod/InputConnection;->getExtractedText(Landroid/view/inputmethod/ExtractedTextRequest;I)Landroid/view/inputmethod/ExtractedText;
+                move-result-object v0
+                if-eqz v0, :doc_end_fallback
+                iget-object v0, v0, Landroid/view/inputmethod/ExtractedText;->text:Ljava/lang/CharSequence;
+                if-eqz v0, :doc_end_fallback
+                invoke-interface { v0 }, Ljava/lang/CharSequence;->length()I
+                move-result v0
+                invoke-interface { p0, v0, v0 }, Landroid/view/inputmethod/InputConnection;->setSelection(II)Z
+                move-result v0
+                return v0
+
+                :doc_end_fallback
+                const/16 v0, 0x7b
+                invoke-static { p0, v0, p2 }, $EDITOR_ACTIONS_CLASS->sendKey(${INPUT_CONNECTION_TYPE}I${BOOLEAN_SUPPLIER_TYPE})Z
+                move-result v0
+                return v0
+
+                :unknown_action
+                const/4 v0, 0x0
+                return v0
                 """.trimIndent(),
             )
         }
+        editorActionsClass.methods.add(performSpecialActionMethod)
+
+        // 5. Route KEY_EVENT_DISPATCH_FLAG and SPECIAL_ACTION_FLAG inside both perform() overloads.
+        val imsPerformMethod = editorActionsClass.methods.firstOrNull { method ->
+            method.name == "perform" &&
+                method.parameterTypes == listOf(IMS_TYPE, "I", "Z", BOOLEAN_SUPPLIER_TYPE)
+        }
+        imsPerformMethod?.addInstructions(
+            0,
+            """
+            const/high16 v0, ${KEY_EVENT_DISPATCH_FLAG.toSmaliHex()}
+            and-int v0, p1, v0
+            if-eqz v0, :check_special
+            const/high16 v0, ${KEY_EVENT_DISPATCH_FLAG.toSmaliHex()}
+            xor-int v0, p1, v0
+            invoke-static { p0, v0, p3 }, $EDITOR_ACTIONS_CLASS->sendKey(${IMS_TYPE}I${BOOLEAN_SUPPLIER_TYPE})Z
+            move-result v0
+            return v0
+            :check_special
+            const/high16 v0, ${SPECIAL_ACTION_FLAG.toSmaliHex()}
+            and-int v0, p1, v0
+            if-eqz v0, :original_perform
+            if-nez p0, :get_ic
+            const/4 v0, 0x0
+            return v0
+            :get_ic
+            invoke-virtual { p0 }, Landroid/inputmethodservice/InputMethodService;->getCurrentInputConnection()Landroid/view/inputmethod/InputConnection;
+            move-result-object v0
+            invoke-static { v0, p1, p3 }, $EDITOR_ACTIONS_CLASS->performSpecialAction(${INPUT_CONNECTION_TYPE}I${BOOLEAN_SUPPLIER_TYPE})Z
+            move-result v0
+            return v0
+            :original_perform
+            """.trimIndent(),
+        )
+
+        val icPerformMethod = editorActionsClass.methods.firstOrNull { method ->
+            method.name == "perform" &&
+                method.parameterTypes == listOf(INPUT_CONNECTION_TYPE, "I", "Z", BOOLEAN_SUPPLIER_TYPE)
+        }
+        icPerformMethod?.addInstructions(
+            0,
+            """
+            const/high16 v0, ${KEY_EVENT_DISPATCH_FLAG.toSmaliHex()}
+            and-int v0, p1, v0
+            if-eqz v0, :check_special
+            const/high16 v0, ${KEY_EVENT_DISPATCH_FLAG.toSmaliHex()}
+            xor-int v0, p1, v0
+            invoke-static { p0, v0, p3 }, $EDITOR_ACTIONS_CLASS->sendKey(${INPUT_CONNECTION_TYPE}I${BOOLEAN_SUPPLIER_TYPE})Z
+            move-result v0
+            return v0
+            :check_special
+            const/high16 v0, ${SPECIAL_ACTION_FLAG.toSmaliHex()}
+            and-int v0, p1, v0
+            if-eqz v0, :original_perform
+            invoke-static { p0, p1, p3 }, $EDITOR_ACTIONS_CLASS->performSpecialAction(${INPUT_CONNECTION_TYPE}I${BOOLEAN_SUPPLIER_TYPE})Z
+            move-result v0
+            return v0
+            :original_perform
+            """.trimIndent(),
+        )
     }
 }
