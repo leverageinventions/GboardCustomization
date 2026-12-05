@@ -1,6 +1,6 @@
 patches {
     about {
-        name = "Gboard Snippets Panel Theme"
+        name = "Gboard Customization Patches"
         description = "Overrides hardcoded ARGB colors in GboardWu Snippets & Scripts floating panel."
         source = "https://github.com/leverageinventions/GboardCustomization"
         author = "leverageinventions"
