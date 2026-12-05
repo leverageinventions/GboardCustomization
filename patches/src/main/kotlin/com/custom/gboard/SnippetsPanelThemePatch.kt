@@ -43,17 +43,17 @@ private object PanelColors {
 
     // --- Light Mode ---
     const val LIGHT_SCRIM                   = 0x33000000 // Dimmed overlay behind the floating panel
-    const val LIGHT_CARD_BACKGROUND         = 0xFFF8F9FA // Main floating card background
-    const val LIGHT_CARD_STROKE             = 0xFFDADCE0 // Main floating card 1dp border
+    const val LIGHT_CARD_BACKGROUND         = 0xFFD1D3D9 // Main floating card background
+    const val LIGHT_CARD_STROKE             = 0xFFD1D3D9 // Main floating card 1dp border
     const val LIGHT_TILE_BACKGROUND         = 0xFFFFFFFF // Text snippet buttons & inactive group tabs
-    const val LIGHT_TILE_STROKE             = 0xFFE0E3E7 // Border of snippet buttons & inactive tabs
-    const val LIGHT_JS_TILE_BACKGROUND      = 0xFFEEF4FD // QuickJS script buttons background
-    const val LIGHT_JS_TILE_STROKE          = 0xFFBBD3F8 // QuickJS buttons & active group tab border
-    const val LIGHT_JS_BADGE_BACKGROUND     = 0xFFD2E3FC // JS badge & active group tab background
-    const val LIGHT_JS_BADGE_TEXT           = 0xFF174EA6 // JS badge & active group tab label text
-    const val LIGHT_HEADER_AND_PRIMARY_TEXT = 0xFF202124 // Shared by headerText & primaryText in light mode
-    const val LIGHT_SECONDARY_TEXT          = 0xFF5F6368 // Secondary text & inactive group tab labels
-    const val LIGHT_ACCENT                  = 0xFF1A73E8 // Accent tint
+    const val LIGHT_TILE_STROKE             = 0xFFFFFFFF // Border of snippet buttons & inactive tabs
+    const val LIGHT_JS_TILE_BACKGROUND      = 0xFFABB0BA // QuickJS script buttons background
+    const val LIGHT_JS_TILE_STROKE          = 0xFFABB0BA // QuickJS buttons & active group tab border
+    const val LIGHT_JS_BADGE_BACKGROUND     = 0xFF3871E0 // JS badge & active group tab background
+    const val LIGHT_JS_BADGE_TEXT           = 0xFFFFFFFF // JS badge & active group tab label text
+    const val LIGHT_HEADER_AND_PRIMARY_TEXT = 0xFF000000 // Shared by headerText & primaryText in light mode
+    const val LIGHT_SECONDARY_TEXT          = 0xFF51555B // Secondary text & inactive group tab labels
+    const val LIGHT_ACCENT                  = 0xFF475D92 // Accent tint
     const val LIGHT_RIPPLE                  = 0x22000000 // Touch ripple feedback
 }
 
