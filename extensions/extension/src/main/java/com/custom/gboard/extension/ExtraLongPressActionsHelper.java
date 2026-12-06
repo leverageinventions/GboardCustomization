@@ -50,10 +50,9 @@ public final class ExtraLongPressActionsHelper {
     public static final int SPECIAL_COPY = SPECIAL_ACTION_FLAG | 0x15;
     public static final int SPECIAL_CUT = SPECIAL_ACTION_FLAG | 0x16;
     public static final int SPECIAL_PASTE_PLAIN = SPECIAL_ACTION_FLAG | 0x17;
+    public static final int SPECIAL_PASTE_FORMATTED = SPECIAL_ACTION_FLAG | 0x18;
 
     private static final int CONTEXT_MENU_SELECT_ALL = 0x0102001F; // android.R.id.selectAll
-    private static final int CONTEXT_MENU_CUT = 0x01020020;        // android.R.id.cut
-    private static final int CONTEXT_MENU_COPY = 0x01020021;       // android.R.id.copy
 
     private static final String LINE_COMMENT_PREFIX = "// ";
     private static final String BLOCK_COMMENT_OPEN = "/* ";
@@ -116,10 +115,20 @@ public final class ExtraLongPressActionsHelper {
                 return performToggleComment(connection);
             case SPECIAL_CLEAR_ALL:
                 return performClearAll(connection);
+            case SPECIAL_SELECT_ALL:
+                return sendCtrlKey(connection, KeyEvent.KEYCODE_A, false);
+            case SPECIAL_COPY:
+                return performCopyOrCut(connection, false, selectAllWhenUnselected);
+            case SPECIAL_CUT:
+                return performCopyOrCut(connection, true, selectAllWhenUnselected);
+            case SPECIAL_PASTE_PLAIN:
+                return performPastePlain(context, connection);
+            case SPECIAL_PASTE_FORMATTED:
+                return sendCtrlKey(connection, KeyEvent.KEYCODE_V, false);
             case SPECIAL_UNDO:
-                return performUndoRedo(connection, true);
+                return sendCtrlKey(connection, KeyEvent.KEYCODE_Z, false);
             case SPECIAL_REDO:
-                return performUndoRedo(connection, false);
+                return sendCtrlKey(connection, KeyEvent.KEYCODE_Z, true);
             case SPECIAL_CASUAL_MSG:
                 return performCasualMessage(connection);
             case SPECIAL_FIND_NEXT:
@@ -128,14 +137,6 @@ public final class ExtraLongPressActionsHelper {
                 return performFind(connection, false);
             case SPECIAL_REPLACE_ALL:
                 return performReplaceAll(context, connection);
-            case SPECIAL_SELECT_ALL:
-                return performSelectAll(connection);
-            case SPECIAL_COPY:
-                return performCopyOrCut(context, connection, false, selectAllWhenUnselected);
-            case SPECIAL_CUT:
-                return performCopyOrCut(context, connection, true, selectAllWhenUnselected);
-            case SPECIAL_PASTE_PLAIN:
-                return performPastePlain(context, connection);
             default:
                 return false;
         }
@@ -152,88 +153,51 @@ public final class ExtraLongPressActionsHelper {
     }
 
     /*************************************************************************
-     * UNIVERSAL SELECT ALL, COPY, CUT & PLAIN PASTE (A, C, X, V)
+     * HARDWARE SHORTCUTS (A, C, X, F, Z, Y), PLAIN PASTE (V) & CLEAR ALL (G)
      *************************************************************************/
 
-    private static boolean performSelectAll(InputConnection connection) {
-        ExtractedText extracted = getExtracted(connection);
-        if (extracted != null) {
-            int len = extracted.text.length();
-            if (len == 0) {
-                return false;
-            }
-            int start = extracted.startOffset;
-            return connection.setSelection(start, start + len);
+    private static boolean sendCtrlKey(InputConnection connection, int keyCode, boolean shift) {
+        int metaState = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        if (shift) {
+            metaState |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
         }
-        return connection.performContextMenuAction(CONTEXT_MENU_SELECT_ALL);
+        long now = SystemClock.uptimeMillis();
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
+        KeyEvent down = new KeyEvent(
+                now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
+        KeyEvent up = new KeyEvent(
+                now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
+        connection.sendKeyEvent(down);
+        connection.sendKeyEvent(up);
+        return true;
     }
 
     private static boolean performCopyOrCut(
-            Context context,
             InputConnection connection,
             boolean isCut,
             boolean selectAllWhenUnselected) {
-        if (context == null) {
-            return connection.performContextMenuAction(isCut ? CONTEXT_MENU_CUT : CONTEXT_MENU_COPY);
-        }
-
-        // Fast path: check currently selected text directly (works even in WebViews without ExtractedText).
-        CharSequence directSelection = connection.getSelectedText(0);
-        if (directSelection != null && directSelection.length() > 0) {
-            if (!setClipboardText(context, directSelection.toString())) {
-                return false;
-            }
-            if (isCut) {
-                connection.beginBatchEdit();
-                connection.commitText("", 1);
-                connection.endBatchEdit();
-            }
-            return true;
-        }
-
-        // Secondary path: use ExtractedText to inspect selection or apply selectAllWhenUnselected.
-        ExtractedText extracted = getExtracted(connection);
-        if (extracted == null) {
-            return connection.performContextMenuAction(isCut ? CONTEXT_MENU_CUT : CONTEXT_MENU_COPY);
-        }
-
-        String text = extracted.text.toString();
-        int len = text.length();
-        if (len == 0) {
-            return false;
-        }
-        int startOffset = extracted.startOffset;
-        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
-        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
-
-        if (selStart < selEnd) {
-            String selected = text.substring(selStart, selEnd);
-            if (!setClipboardText(context, selected)) {
-                return false;
-            }
-            if (isCut) {
-                connection.beginBatchEdit();
-                connection.setSelection(startOffset + selStart, startOffset + selEnd);
-                connection.commitText("", 1);
-                connection.endBatchEdit();
-            }
-            return true;
-        }
-
-        // Nothing selected: respect Jason's "Select all when nothing is selected" setting.
+        int keyCode = isCut ? KeyEvent.KEYCODE_X : KeyEvent.KEYCODE_C;
         if (!selectAllWhenUnselected) {
-            return false;
+            return sendCtrlKey(connection, keyCode, false);
         }
-        if (!setClipboardText(context, text)) {
-            return false;
+
+        CharSequence selected = connection.getSelectedText(0);
+        boolean hasSelection = selected != null && selected.length() > 0;
+        if (!hasSelection) {
+            ExtractedText extracted = getExtracted(connection);
+            if (extracted != null) {
+                if (extracted.text.length() == 0) {
+                    return false;
+                }
+                hasSelection = extracted.selectionStart != extracted.selectionEnd;
+            }
         }
-        if (isCut) {
-            connection.beginBatchEdit();
-            connection.setSelection(startOffset, startOffset + len);
-            connection.commitText("", 1);
-            connection.endBatchEdit();
+        if (!hasSelection) {
+            sendCtrlKey(connection, KeyEvent.KEYCODE_A, false);
         }
-        return true;
+        return sendCtrlKey(connection, keyCode, false);
     }
 
     private static boolean performPastePlain(Context context, InputConnection connection) {
@@ -244,18 +208,6 @@ public final class ExtraLongPressActionsHelper {
         connection.beginBatchEdit();
         connection.commitText(clipText, 1);
         connection.endBatchEdit();
-        return true;
-    }
-
-    private static boolean setClipboardText(Context context, String text) {
-        if (context == null || text == null) {
-            return false;
-        }
-        ClipboardManager manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (manager == null) {
-            return false;
-        }
-        manager.setPrimaryClip(ClipData.newPlainText("text", text));
         return true;
     }
 
@@ -274,29 +226,6 @@ public final class ExtraLongPressActionsHelper {
         // Use getText() rather than coerceToText() so non-text clips (e.g. images) are ignored safely.
         CharSequence text = clip.getItemAt(0).getText();
         return text != null ? text.toString() : null;
-    }
-
-    /*************************************************************************
-     * HARDWARE SHORTCUT UNDO / REDO & CLEAR ALL (Z, Y, G)
-     *************************************************************************/
-
-    private static boolean performUndoRedo(InputConnection connection, boolean isUndo) {
-        // Send standard Ctrl+Z (Undo) or Ctrl+Shift+Z (Redo) for broad editor compatibility.
-        int metaState = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
-        if (!isUndo) {
-            metaState |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
-        }
-        long now = SystemClock.uptimeMillis();
-        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
-        KeyEvent down = new KeyEvent(
-                now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, metaState,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
-        KeyEvent up = new KeyEvent(
-                now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, metaState,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
-        connection.sendKeyEvent(down);
-        connection.sendKeyEvent(up);
-        return true;
     }
 
     private static boolean performClearAll(InputConnection connection) {
