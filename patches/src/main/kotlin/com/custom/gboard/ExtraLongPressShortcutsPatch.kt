@@ -51,14 +51,15 @@ private const val SPECIAL_CASE_CAPITALIZE = SPECIAL_ACTION_FLAG or 0x9
 private const val SPECIAL_UNINDENT = SPECIAL_ACTION_FLAG or 0xA
 private const val SPECIAL_SELECT_WORD = SPECIAL_ACTION_FLAG or 0xB
 private const val SPECIAL_TOGGLE_COMMENT = SPECIAL_ACTION_FLAG or 0xC
+private const val SPECIAL_CLEAR_ALL = SPECIAL_ACTION_FLAG or 0xD
+private const val SPECIAL_UNDO = SPECIAL_ACTION_FLAG or 0xE
+private const val SPECIAL_REDO = SPECIAL_ACTION_FLAG or 0xF
 
 // Android KeyEvent keycodes and ContextMenu IDs.
 private const val KEYCODE_ESCAPE = 111
 private const val KEYCODE_FORWARD_DEL = 112
 private const val CONTEXT_MENU_PASTE = 0x01020022              // android.R.id.paste
 private const val CONTEXT_MENU_PASTE_AS_PLAIN_TEXT = 0x01020031 // android.R.id.pasteAsPlainText
-private const val CONTEXT_MENU_UNDO = 0x01020032               // android.R.id.undo
-private const val CONTEXT_MENU_REDO = 0x01020033               // android.R.id.redo
 
 // Native Gboard drawable resource IDs.
 private const val GBOARD_PASTE_ICON_RES_ID = 0x7f08042e
@@ -83,13 +84,13 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "h",
         actionCode = -0x27b0,
-        label = "|←$COMPACT_PAD",
+        label = "⇤",
         dispatchId = SPECIAL_LINE_START,
     ),
     ExtraShortcut(
         letter = "j",
         actionCode = -0x27b7,
-        label = "→|$COMPACT_PAD",
+        label = "⇥",
         dispatchId = SPECIAL_LINE_END,
     ),
     ExtraShortcut(
@@ -107,13 +108,13 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "t",
         actionCode = -0x27b3,
-        label = "⇥",
+        label = "→|$COMPACT_PAD",
         dispatchId = SPECIAL_INDENT,
     ),
     ExtraShortcut(
         letter = "r",
         actionCode = -0x27bc,
-        label = "⇤",
+        label = "|←$COMPACT_PAD",
         dispatchId = SPECIAL_UNINDENT,
     ),
     ExtraShortcut(
@@ -121,6 +122,12 @@ private val EXTRA_SHORTCUTS = listOf(
         actionCode = -0x27b4,
         label = "⌦",
         dispatchId = KEY_EVENT_DISPATCH_FLAG or KEYCODE_FORWARD_DEL,
+    ),
+    ExtraShortcut(
+        letter = "g",
+        actionCode = -0x27bf,
+        label = "Clr",
+        dispatchId = SPECIAL_CLEAR_ALL,
     ),
     ExtraShortcut(
         letter = "v",
@@ -140,14 +147,14 @@ private val EXTRA_SHORTCUTS = listOf(
         letter = "z",
         actionCode = -0x273d,
         label = "Undo",
-        dispatchId = CONTEXT_MENU_UNDO,
+        dispatchId = SPECIAL_UNDO,
         iconResId = GBOARD_UNDO_ICON_RES_ID,
     ),
     ExtraShortcut(
         letter = "y",
         actionCode = -0x27a3,
         label = "Redo",
-        dispatchId = CONTEXT_MENU_REDO,
+        dispatchId = SPECIAL_REDO,
         iconResId = GBOARD_REDO_ICON_RES_ID,
     ),
     ExtraShortcut(
@@ -159,25 +166,25 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "u",
         actionCode = -0x27b8,
-        label = "AA$COMPACT_PAD",
+        label = "AAA",
         dispatchId = SPECIAL_CASE_UPPER,
     ),
     ExtraShortcut(
         letter = "l",
         actionCode = -0x27b9,
-        label = "aa$COMPACT_PAD",
+        label = "aaa",
         dispatchId = SPECIAL_CASE_LOWER,
     ),
     ExtraShortcut(
         letter = "s",
         actionCode = -0x27ba,
-        label = "Aa$COMPACT_PAD",
+        label = "Aaa",
         dispatchId = SPECIAL_CASE_CAPITALIZE,
     ),
     ExtraShortcut(
         letter = "k",
         actionCode = -0x27bb,
-        label = "|↔|",
+        label = "[↔]",
         dispatchId = SPECIAL_SELECT_LINE,
     ),
     ExtraShortcut(
@@ -213,7 +220,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds native Undo/Redo (Z/Y), Indent/Unindent (T/R), Word Select (W), Comment Toggle (I), Sentence Case (S), Upper/Lower (U/L), Line/Doc navigation (H/J/B/E/K), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
+    description = "Adds hybrid Undo/Redo (Z/Y), Clear All (G), Indent/Unindent (T/R), Word Select (W), Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Line/Doc navigation (H/J/B/E/K), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
     default = true,
 ) {
     compatibleWith(
