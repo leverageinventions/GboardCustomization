@@ -30,6 +30,7 @@ private const val EDITOR_ACTIONS_CLASS =
 private const val CUSTOM_HELPER_CLASS =
     "Lcom/custom/gboard/extension/ExtraLongPressActionsHelper;"
 
+private const val CONTEXT_TYPE = "Landroid/content/Context;"
 private const val IMS_TYPE = "Landroid/inputmethodservice/InputMethodService;"
 private const val INPUT_CONNECTION_TYPE = "Landroid/view/inputmethod/InputConnection;"
 private const val BOOLEAN_SUPPLIER_TYPE = "Ljava/util/function/BooleanSupplier;"
@@ -55,6 +56,9 @@ private const val SPECIAL_CLEAR_ALL = SPECIAL_ACTION_FLAG or 0xD
 private const val SPECIAL_UNDO = SPECIAL_ACTION_FLAG or 0xE
 private const val SPECIAL_REDO = SPECIAL_ACTION_FLAG or 0xF
 private const val SPECIAL_CASUAL_MSG = SPECIAL_ACTION_FLAG or 0x10
+private const val SPECIAL_FIND_NEXT = SPECIAL_ACTION_FLAG or 0x11
+private const val SPECIAL_FIND_PREV = SPECIAL_ACTION_FLAG or 0x12
+private const val SPECIAL_REPLACE_ALL = SPECIAL_ACTION_FLAG or 0x13
 
 // Android KeyEvent keycodes and ContextMenu IDs.
 private const val KEYCODE_ESCAPE = 111
@@ -203,6 +207,24 @@ private val EXTRA_SHORTCUTS = listOf(
         label = "msg",
         dispatchId = SPECIAL_CASUAL_MSG,
     ),
+    ExtraShortcut(
+        letter = "n",
+        actionCode = -0x27c1,
+        label = "Nxt",
+        dispatchId = SPECIAL_FIND_NEXT,
+    ),
+    ExtraShortcut(
+        letter = "p",
+        actionCode = -0x27c2,
+        label = "Prv",
+        dispatchId = SPECIAL_FIND_PREV,
+    ),
+    ExtraShortcut(
+        letter = "o",
+        actionCode = -0x27c3,
+        label = "Rep",
+        dispatchId = SPECIAL_REPLACE_ALL,
+    ),
 )
 
 private fun Int.toSmaliHex(): String =
@@ -223,7 +245,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Casual Message (M), Indent/Unindent (T/R), Word Select (W), Depth-Safe Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Two-Step Line/Multiline Select (K), Line/Doc navigation (H/J/B/E), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
+    description = "Adds Find Next/Prev (N/P), Replace All (O), Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Casual Message (M), Indent/Unindent (T/R), Word Select (W), Depth-Safe Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Two-Step Line/Multiline Select (K), Line/Doc navigation (H/J/B/E), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
     default = true,
 ) {
     compatibleWith(
@@ -419,7 +441,7 @@ val extraLongPressShortcutsPatch = patch(
             :get_ic
             invoke-virtual { p0 }, Landroid/inputmethodservice/InputMethodService;->getCurrentInputConnection()Landroid/view/inputmethod/InputConnection;
             move-result-object v0
-            invoke-static { v0, p1 }, $CUSTOM_HELPER_CLASS->perform(${INPUT_CONNECTION_TYPE}I)Z
+            invoke-static { p0, v0, p1 }, $CUSTOM_HELPER_CLASS->perform(${CONTEXT_TYPE}${INPUT_CONNECTION_TYPE}I)Z
             move-result v0
             return v0
             :original_perform
@@ -445,7 +467,8 @@ val extraLongPressShortcutsPatch = patch(
             const/high16 v0, ${SPECIAL_ACTION_FLAG.toSmaliHex()}
             and-int v0, p1, v0
             if-eqz v0, :original_perform
-            invoke-static { p0, p1 }, $CUSTOM_HELPER_CLASS->perform(${INPUT_CONNECTION_TYPE}I)Z
+            const/4 v0, 0x0
+            invoke-static { v0, p0, p1 }, $CUSTOM_HELPER_CLASS->perform(${CONTEXT_TYPE}${INPUT_CONNECTION_TYPE}I)Z
             move-result v0
             return v0
             :original_perform
