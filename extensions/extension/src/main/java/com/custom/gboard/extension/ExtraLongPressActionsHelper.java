@@ -39,6 +39,7 @@ public final class ExtraLongPressActionsHelper {
     public static final int SPECIAL_CLEAR_ALL = SPECIAL_ACTION_FLAG | 0xD;
     public static final int SPECIAL_UNDO = SPECIAL_ACTION_FLAG | 0xE;
     public static final int SPECIAL_REDO = SPECIAL_ACTION_FLAG | 0xF;
+    public static final int SPECIAL_CASUAL_MSG = SPECIAL_ACTION_FLAG | 0x10;
 
     private static final int CONTEXT_MENU_SELECT_ALL = 0x0102001F; // android.R.id.selectAll
 
@@ -49,8 +50,18 @@ public final class ExtraLongPressActionsHelper {
     // Matches block comments with flexible whitespace (spaces, tabs, newlines) and optional trailing spaces.
     private static final Pattern BLOCK_COMMENT_PATTERN =
             Pattern.compile("^/\\*\\s([\\s\\S]*)\\s\\*/\\s*$");
-    private static final Pattern NESTED_BLOCK_END_PATTERN =
-            Pattern.compile("\\*\\s/");
+
+    // Precompiled patterns for Casual Message (M).
+    private static final Pattern CASUAL_CONSECUTIVE_QUESTIONS =
+            Pattern.compile("\\?\\s*¿?\\s*([A-ZÁÉÍÓÚÜÑa-záéíóúüñ])(?=[^.!?…\\n]*\\?)");
+    private static final Pattern CASUAL_OPEN_MARKS =
+            Pattern.compile("[¿¡]");
+    private static final Pattern CASUAL_ELLIPSIS =
+            Pattern.compile("(\\.{2,}|…)\\s*([A-ZÁÉÍÓÚÜÑ])");
+    private static final Pattern CASUAL_PERIOD_MID =
+            Pattern.compile("(?<!\\.)\\.(?!\\.)\\s+([A-ZÁÉÍÓÚÜÑ])");
+    private static final Pattern CASUAL_TRAILING_PERIOD =
+            Pattern.compile("(?<!\\.)\\.(?!\\.)$");
 
     private ExtraLongPressActionsHelper() {
     }
@@ -90,6 +101,8 @@ public final class ExtraLongPressActionsHelper {
                 return performUndoRedo(connection, true);
             case SPECIAL_REDO:
                 return performUndoRedo(connection, false);
+            case SPECIAL_CASUAL_MSG:
+                return performCasualMessage(connection);
             default:
                 return false;
         }
@@ -183,10 +196,6 @@ public final class ExtraLongPressActionsHelper {
             return connection.setSelection(pos, pos);
         }
 
-        // SPECIAL_SELECT_LINE:
-        // - No selection: Step 1 selects current line text without previous '\n'.
-        // - Existing selection (1 or more lines): expands from '\n' before first selected line
-        //   to the end of the last selected line (excluding trailing '\n').
         int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
         int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
 
@@ -200,7 +209,6 @@ public final class ExtraLongPressActionsHelper {
             int lineEnd = nextNewline >= 0 ? nextNewline : len;
 
             if (lineStart == lineEnd && prevNewline >= 0) {
-                // Empty line: select its preceding newline directly so it can be deleted.
                 newStart = prevNewline;
                 newEnd = lineEnd;
             } else {
@@ -209,7 +217,6 @@ public final class ExtraLongPressActionsHelper {
             }
         } else {
             if (text.charAt(selStart) == '\n') {
-                // Already anchored on the preceding newline; do not creep into the previous line.
                 newStart = selStart;
             } else {
                 int prevNewline = text.lastIndexOf('\n', selStart - 1);
@@ -349,7 +356,6 @@ public final class ExtraLongPressActionsHelper {
                 && text.charAt(cursor - 1 - count) == ' ') {
             count++;
         }
-        // Without selection, preserve a single space so normal word spacing is untouched.
         return count >= 2 ? count : 0;
     }
 
@@ -368,7 +374,6 @@ public final class ExtraLongPressActionsHelper {
         while (count < line.length() && count < maxSpaces && line.charAt(count) == ' ') {
             count++;
         }
-        // With selection, remove even a single leading space to reach the left margin.
         return count;
     }
 
@@ -570,7 +575,7 @@ public final class ExtraLongPressActionsHelper {
     }
 
     /*************************************************************************
-     * SMART COMMENT TOGGLE: LINE & NESTED-SAFE BLOCK COMMENTS (I)
+     * SMART COMMENT TOGGLE: LINE & DEPTH-SAFE BLOCK COMMENTS (I)
      *************************************************************************/
 
     private static boolean performToggleComment(InputConnection connection) {
@@ -586,7 +591,6 @@ public final class ExtraLongPressActionsHelper {
         int prefixLen = LINE_COMMENT_PREFIX.length();
 
         if (selStart == selEnd) {
-            // If cursor is inside a word, toggle "// " at the first non-whitespace char of the line.
             boolean inWord = selStart > 0 && selStart < len
                     && isWordIdentifierChar(text.charAt(selStart - 1))
                     && isWordIdentifierChar(text.charAt(selStart));
@@ -616,7 +620,6 @@ public final class ExtraLongPressActionsHelper {
                 return true;
             }
 
-            // Otherwise, toggle "// " directly at the cursor position.
             if (selStart >= prefixLen
                     && text.regionMatches(selStart - prefixLen, LINE_COMMENT_PREFIX, 0, prefixLen)) {
                 connection.beginBatchEdit();
@@ -630,7 +633,6 @@ public final class ExtraLongPressActionsHelper {
 
         String selected = text.substring(selStart, selEnd);
 
-        // Whitespace-only selection: replace with "// " ready to type a comment.
         if (selected.trim().isEmpty()) {
             return connection.commitText(LINE_COMMENT_PREFIX, 1);
         }
@@ -638,7 +640,7 @@ public final class ExtraLongPressActionsHelper {
         int openLen = BLOCK_COMMENT_OPEN.length();
         int closeLen = BLOCK_COMMENT_CLOSE.length();
 
-        // Case A: Block delimiters immediately surround the selection -> unwrap & restore nested ends.
+        // Case A: Block delimiters immediately surround the selection -> unwrap & depth-safe restore.
         if (selStart >= openLen && selEnd + closeLen <= len
                 && text.regionMatches(selStart - openLen, BLOCK_COMMENT_OPEN, 0, openLen)
                 && text.regionMatches(selEnd, BLOCK_COMMENT_CLOSE, 0, closeLen)) {
@@ -685,7 +687,120 @@ public final class ExtraLongPressActionsHelper {
         return input.replace("*/", "* /");
     }
 
+    /**
+     * Depth-aware unescape: restores "* /" to closing token only for top-level blocks (depth <= 1),
+     * keeping deeper nested blocks escaped so multi-level comments remain syntactically valid.
+     */
     private static String unescapeNestedBlockEnd(String input) {
-        return NESTED_BLOCK_END_PATTERN.matcher(input).replaceAll("*/");
+        int len = input.length();
+        StringBuilder result = new StringBuilder(len);
+        int depth = 0;
+        int i = 0;
+        while (i < len) {
+            if (i + 1 < len && input.charAt(i) == '/' && input.charAt(i + 1) == '*') {
+                depth++;
+                result.append("/*");
+                i += 2;
+            } else if (i + 2 < len
+                    && input.charAt(i) == '*'
+                    && Character.isWhitespace(input.charAt(i + 1))
+                    && input.charAt(i + 2) == '/') {
+                if (depth <= 1) {
+                    result.append("*/");
+                    depth = 0;
+                } else {
+                    result.append(input, i, i + 3);
+                    depth--;
+                }
+                i += 3;
+            } else {
+                result.append(input.charAt(i));
+                i++;
+            }
+        }
+        return result.toString();
+    }
+
+    /*************************************************************************
+     * CASUAL MESSAGE FORMATTER (M)
+     *************************************************************************/
+
+    private static boolean performCasualMessage(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        if (len == 0) {
+            return false;
+        }
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+        boolean hadSelection = selStart < selEnd;
+
+        int targetStart = hadSelection ? selStart : 0;
+        int targetEnd = hadSelection ? selEnd : len;
+
+        String original = text.substring(targetStart, targetEnd);
+        String transformed = formatCasualMessage(original);
+        if (transformed.equals(original)) {
+            return false;
+        }
+
+        connection.beginBatchEdit();
+        connection.setSelection(startOffset + targetStart, startOffset + targetEnd);
+        connection.commitText(transformed, 1);
+        if (hadSelection) {
+            connection.setSelection(
+                    startOffset + targetStart,
+                    startOffset + targetStart + transformed.length());
+        } else {
+            int endPos = startOffset + transformed.length();
+            connection.setSelection(endPos, endPos);
+        }
+        connection.endBatchEdit();
+        return true;
+    }
+
+    private static String formatCasualMessage(String input) {
+        if (input == null || input.isEmpty()) {
+            return input;
+        }
+        Locale locale = Locale.getDefault();
+
+        // 1. Merge consecutive questions ("? ¿Next?" -> ", next?").
+        String res = replaceWithTransform(CASUAL_CONSECUTIVE_QUESTIONS, input,
+                m -> ", " + m.group(1).toLowerCase(locale));
+
+        // 2. Strip inverted Spanish opening marks.
+        res = CASUAL_OPEN_MARKS.matcher(res).replaceAll("");
+
+        // 3. Lowercase letter following ellipsis ("... Next" -> "... next").
+        res = replaceWithTransform(CASUAL_ELLIPSIS, res,
+                m -> m.group(1) + " " + m.group(2).toLowerCase(locale));
+
+        // 4. Convert mid-message single period + uppercase to ", " + lowercase.
+        res = replaceWithTransform(CASUAL_PERIOD_MID, res,
+                m -> ", " + m.group(1).toLowerCase(locale));
+
+        // 5. Remove single trailing period and trim.
+        res = CASUAL_TRAILING_PERIOD.matcher(res).replaceAll("").trim();
+        return res;
+    }
+
+    private interface MatchReplacer {
+        String replace(Matcher matcher);
+    }
+
+    private static String replaceWithTransform(Pattern pattern, String input, MatchReplacer replacer) {
+        Matcher matcher = pattern.matcher(input);
+        StringBuffer buffer = new StringBuffer(input.length());
+        while (matcher.find()) {
+            matcher.appendReplacement(buffer, Matcher.quoteReplacement(replacer.replace(matcher)));
+        }
+        matcher.appendTail(buffer);
+        return buffer.toString();
     }
 }
