@@ -39,8 +39,6 @@ public final class ExtraLongPressActionsHelper {
     public static final int SPECIAL_REDO = SPECIAL_ACTION_FLAG | 0xF;
 
     private static final int CONTEXT_MENU_SELECT_ALL = 0x0102001F; // android.R.id.selectAll
-    private static final int CONTEXT_MENU_UNDO = 0x01020032;       // android.R.id.undo
-    private static final int CONTEXT_MENU_REDO = 0x01020033;       // android.R.id.redo
 
     private static final String LINE_COMMENT_PREFIX = "// ";
     private static final String BLOCK_COMMENT_OPEN = "/* ";
@@ -100,24 +98,22 @@ public final class ExtraLongPressActionsHelper {
     }
 
     /*************************************************************************
-     * HYBRID UNDO / REDO & CLEAR ALL (Z, Y, G)
+     * HARDWARE SHORTCUT UNDO / REDO & CLEAR ALL (Z, Y, G)
      *************************************************************************/
 
     private static boolean performUndoRedo(InputConnection connection, boolean isUndo) {
-        int contextMenuId = isUndo ? CONTEXT_MENU_UNDO : CONTEXT_MENU_REDO;
-        if (connection.performContextMenuAction(contextMenuId)) {
-            return true;
-        }
-        // Fallback for code editors (e.g. QuickEdit, Acode) that listen for Ctrl+Z / Ctrl+Y.
-        int keyCode = isUndo ? KeyEvent.KEYCODE_Z : KeyEvent.KEYCODE_Y;
+        // Send standard Ctrl+Z (Undo) or Ctrl+Shift+Z (Redo) for broad editor compatibility.
         int metaState = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        if (!isUndo) {
+            metaState |= KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
+        }
         long now = SystemClock.uptimeMillis();
         int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
         KeyEvent down = new KeyEvent(
-                now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState,
+                now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, metaState,
                 KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
         KeyEvent up = new KeyEvent(
-                now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState,
+                now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, metaState,
                 KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
         connection.sendKeyEvent(down);
         connection.sendKeyEvent(up);
@@ -205,7 +201,7 @@ public final class ExtraLongPressActionsHelper {
         }
 
         int blockStart = text.lastIndexOf('\n', selStart - 1) + 1;
-        int effectiveEnd = (selEnd > selStart && text.charAt(selEnd - 1) == '\n') ? selEnd - 1 : selEnd;
+        int effectiveEnd = (text.charAt(selEnd - 1) == '\n') ? selEnd - 1 : selEnd;
         int nextNewline = text.indexOf('\n', effectiveEnd);
         int blockEnd = nextNewline >= 0 ? nextNewline : len;
 
@@ -275,8 +271,9 @@ public final class ExtraLongPressActionsHelper {
             return false;
         }
 
-        int newSelStart = Math.max(blockStart, selStart - removedFirstLine);
-        int newSelEnd = Math.max(newSelStart, selEnd - totalRemoved);
+        int newLen = len - totalRemoved;
+        int newSelStart = clamp(Math.max(blockStart, selStart - removedFirstLine), newLen);
+        int newSelEnd = clamp(Math.max(newSelStart, selEnd - totalRemoved), newLen);
 
         connection.beginBatchEdit();
         connection.setSelection(startOffset + blockStart, startOffset + blockEnd);
@@ -304,7 +301,7 @@ public final class ExtraLongPressActionsHelper {
                 && text.charAt(cursor - 1 - count) == ' ') {
             count++;
         }
-        // Require at least 2 spaces so a single space is never removed.
+        // Without selection, preserve a single space so normal word spacing is untouched.
         return count >= 2 ? count : 0;
     }
 
@@ -323,8 +320,8 @@ public final class ExtraLongPressActionsHelper {
         while (count < line.length() && count < maxSpaces && line.charAt(count) == ' ') {
             count++;
         }
-        // Require at least 2 spaces so a single space is never removed.
-        return count >= 2 ? count : 0;
+        // With selection, remove even a single leading space to reach the left margin.
+        return count;
     }
 
     /*************************************************************************
@@ -370,6 +367,11 @@ public final class ExtraLongPressActionsHelper {
             transformed = (hadSelection && sentence.equals(original))
                     ? toTitleCase(original, locale)
                     : sentence;
+        }
+
+        // Skip no-op edits so Undo history stays clean.
+        if (transformed.equals(original)) {
+            return false;
         }
 
         connection.beginBatchEdit();
