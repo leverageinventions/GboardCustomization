@@ -54,6 +54,7 @@ private const val SPECIAL_TOGGLE_COMMENT = SPECIAL_ACTION_FLAG or 0xC
 private const val SPECIAL_CLEAR_ALL = SPECIAL_ACTION_FLAG or 0xD
 private const val SPECIAL_UNDO = SPECIAL_ACTION_FLAG or 0xE
 private const val SPECIAL_REDO = SPECIAL_ACTION_FLAG or 0xF
+private const val SPECIAL_CASUAL_MSG = SPECIAL_ACTION_FLAG or 0x10
 
 // Android KeyEvent keycodes and ContextMenu IDs.
 private const val KEYCODE_ESCAPE = 111
@@ -196,6 +197,12 @@ private val EXTRA_SHORTCUTS = listOf(
         label = "//",
         dispatchId = SPECIAL_TOGGLE_COMMENT,
     ),
+    ExtraShortcut(
+        letter = "m",
+        actionCode = -0x27c0,
+        label = "msg",
+        dispatchId = SPECIAL_CASUAL_MSG,
+    ),
 )
 
 private fun Int.toSmaliHex(): String =
@@ -216,7 +223,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Indent/Unindent (T/R), Word Select (W), Smart Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Two-Step Line/Multiline Select (K), Line/Doc navigation (H/J/B/E), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
+    description = "Adds Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Casual Message (M), Indent/Unindent (T/R), Word Select (W), Depth-Safe Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Two-Step Line/Multiline Select (K), Line/Doc navigation (H/J/B/E), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
     default = true,
 ) {
     compatibleWith(
