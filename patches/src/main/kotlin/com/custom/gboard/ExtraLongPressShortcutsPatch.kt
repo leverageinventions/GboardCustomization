@@ -66,9 +66,6 @@ private const val GBOARD_PASTE_ICON_RES_ID = 0x7f08042e
 private const val GBOARD_UNDO_ICON_RES_ID = 0x7f0804fd
 private const val GBOARD_REDO_ICON_RES_ID = 0x7f0804bd
 
-// Hair space (\u200A) pads 2-character labels to length 3 so Gboard uses the compact popup font size.
-private const val COMPACT_PAD = "\u200A"
-
 private data class ExtraShortcut(
     val letter: String,
     val actionCode: Int,
@@ -108,13 +105,13 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "t",
         actionCode = -0x27b3,
-        label = "→|$COMPACT_PAD",
+        label = "|→|",
         dispatchId = SPECIAL_INDENT,
     ),
     ExtraShortcut(
         letter = "r",
         actionCode = -0x27bc,
-        label = "|←$COMPACT_PAD",
+        label = "|←|",
         dispatchId = SPECIAL_UNINDENT,
     ),
     ExtraShortcut(
@@ -126,7 +123,7 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "g",
         actionCode = -0x27bf,
-        label = "Clr",
+        label = "✕",
         dispatchId = SPECIAL_CLEAR_ALL,
     ),
     ExtraShortcut(
@@ -196,7 +193,7 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "i",
         actionCode = -0x27be,
-        label = "//$COMPACT_PAD",
+        label = "//-",
         dispatchId = SPECIAL_TOGGLE_COMMENT,
     ),
 )
@@ -211,7 +208,6 @@ private fun String.escapeSmali(): String = buildString(length) {
             '"' -> append("\\\"")
             '\t' -> append("\\t")
             '\n' -> append("\\n")
-            '\u200A' -> append("\\u200a")
             else -> append(ch)
         }
     }
@@ -220,7 +216,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds hybrid Undo/Redo (Z/Y), Clear All (G), Indent/Unindent (T/R), Word Select (W), Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Line/Doc navigation (H/J/B/E/K), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
+    description = "Adds Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Indent/Unindent (T/R), Word Select (W), Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Line/Doc navigation (H/J/B/E/K), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
     default = true,
 ) {
     compatibleWith(
