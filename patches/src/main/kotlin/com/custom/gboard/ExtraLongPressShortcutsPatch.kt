@@ -59,14 +59,20 @@ private const val SPECIAL_CASUAL_MSG = SPECIAL_ACTION_FLAG or 0x10
 private const val SPECIAL_FIND_NEXT = SPECIAL_ACTION_FLAG or 0x11
 private const val SPECIAL_FIND_PREV = SPECIAL_ACTION_FLAG or 0x12
 private const val SPECIAL_REPLACE_ALL = SPECIAL_ACTION_FLAG or 0x13
+private const val SPECIAL_SELECT_ALL = SPECIAL_ACTION_FLAG or 0x14
+private const val SPECIAL_COPY = SPECIAL_ACTION_FLAG or 0x15
+private const val SPECIAL_CUT = SPECIAL_ACTION_FLAG or 0x16
+private const val SPECIAL_PASTE_PLAIN = SPECIAL_ACTION_FLAG or 0x17
 
 // Android KeyEvent keycodes and ContextMenu IDs.
 private const val KEYCODE_ESCAPE = 111
 private const val KEYCODE_FORWARD_DEL = 112
-private const val CONTEXT_MENU_PASTE = 0x01020022              // android.R.id.paste
-private const val CONTEXT_MENU_PASTE_AS_PLAIN_TEXT = 0x01020031 // android.R.id.pasteAsPlainText
+private const val CONTEXT_MENU_PASTE = 0x01020022 // android.R.id.paste (formatted)
 
 // Native Gboard drawable resource IDs.
+private const val GBOARD_SELECT_ALL_ICON_RES_ID = 0x7f0804c1
+private const val GBOARD_COPY_ICON_RES_ID = 0x7f08042b
+private const val GBOARD_CUT_ICON_RES_ID = 0x7f08042c
 private const val GBOARD_PASTE_ICON_RES_ID = 0x7f08042e
 private const val GBOARD_UNDO_ICON_RES_ID = 0x7f0804fd
 private const val GBOARD_REDO_ICON_RES_ID = 0x7f0804bd
@@ -80,9 +86,58 @@ private data class ExtraShortcut(
 )
 
 /**
- * Editable table of extra and overridden long-press shortcuts.
+ * Editable table of all 26 long-press editing shortcuts (A-Z).
  */
 private val EXTRA_SHORTCUTS = listOf(
+    ExtraShortcut(
+        letter = "a",
+        actionCode = -0x2766,
+        label = "Select All",
+        dispatchId = SPECIAL_SELECT_ALL,
+        iconResId = GBOARD_SELECT_ALL_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "c",
+        actionCode = -0x2767,
+        label = "Copy",
+        dispatchId = SPECIAL_COPY,
+        iconResId = GBOARD_COPY_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "x",
+        actionCode = -0x2769,
+        label = "Cut",
+        dispatchId = SPECIAL_CUT,
+        iconResId = GBOARD_CUT_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "v",
+        actionCode = -0x2768,
+        label = "Paste",
+        dispatchId = SPECIAL_PASTE_PLAIN,
+        iconResId = GBOARD_PASTE_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "f",
+        actionCode = -0x27b5,
+        label = "Paste",
+        dispatchId = CONTEXT_MENU_PASTE,
+        iconResId = GBOARD_PASTE_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "z",
+        actionCode = -0x273d,
+        label = "Undo",
+        dispatchId = SPECIAL_UNDO,
+        iconResId = GBOARD_UNDO_ICON_RES_ID,
+    ),
+    ExtraShortcut(
+        letter = "y",
+        actionCode = -0x27a3,
+        label = "Redo",
+        dispatchId = SPECIAL_REDO,
+        iconResId = GBOARD_REDO_ICON_RES_ID,
+    ),
     ExtraShortcut(
         letter = "h",
         actionCode = -0x27b0,
@@ -130,34 +185,6 @@ private val EXTRA_SHORTCUTS = listOf(
         actionCode = -0x27bf,
         label = "✕",
         dispatchId = SPECIAL_CLEAR_ALL,
-    ),
-    ExtraShortcut(
-        letter = "v",
-        actionCode = -0x2768,
-        label = "Paste",
-        dispatchId = CONTEXT_MENU_PASTE_AS_PLAIN_TEXT,
-        iconResId = GBOARD_PASTE_ICON_RES_ID,
-    ),
-    ExtraShortcut(
-        letter = "f",
-        actionCode = -0x27b5,
-        label = "Paste",
-        dispatchId = CONTEXT_MENU_PASTE,
-        iconResId = GBOARD_PASTE_ICON_RES_ID,
-    ),
-    ExtraShortcut(
-        letter = "z",
-        actionCode = -0x273d,
-        label = "Undo",
-        dispatchId = SPECIAL_UNDO,
-        iconResId = GBOARD_UNDO_ICON_RES_ID,
-    ),
-    ExtraShortcut(
-        letter = "y",
-        actionCode = -0x27a3,
-        label = "Redo",
-        dispatchId = SPECIAL_REDO,
-        iconResId = GBOARD_REDO_ICON_RES_ID,
     ),
     ExtraShortcut(
         letter = "q",
@@ -245,7 +272,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds Find Next/Prev (N/P), Replace All (O), Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Casual Message (M), Indent/Unindent (T/R), Word Select (W), Depth-Safe Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Two-Step Line/Multiline Select (K), Line/Doc navigation (H/J/B/E), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
+    description = "Full A-Z long-press editing suite: universal Select All/Copy/Cut/Plain Paste (A/C/X/V), Formatted Paste (F), Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Find Next/Prev (N/P), Replace All (O), Clear All (G), Casual Message (M), Indent/Unindent (T/R), Word/Line Select (W/K), Depth-Safe Comment Toggle (I), Case Transforms (U/L/S), Line/Doc navigation (H/J/B/E), Escape (Q), and Forward Delete (D).",
     default = true,
 ) {
     compatibleWith(
@@ -441,7 +468,7 @@ val extraLongPressShortcutsPatch = patch(
             :get_ic
             invoke-virtual { p0 }, Landroid/inputmethodservice/InputMethodService;->getCurrentInputConnection()Landroid/view/inputmethod/InputConnection;
             move-result-object v0
-            invoke-static { p0, v0, p1 }, $CUSTOM_HELPER_CLASS->perform(${CONTEXT_TYPE}${INPUT_CONNECTION_TYPE}I)Z
+            invoke-static { p0, v0, p1, p2 }, $CUSTOM_HELPER_CLASS->perform(${CONTEXT_TYPE}${INPUT_CONNECTION_TYPE}IZ)Z
             move-result v0
             return v0
             :original_perform
@@ -468,7 +495,7 @@ val extraLongPressShortcutsPatch = patch(
             and-int v0, p1, v0
             if-eqz v0, :original_perform
             const/4 v0, 0x0
-            invoke-static { v0, p0, p1 }, $CUSTOM_HELPER_CLASS->perform(${CONTEXT_TYPE}${INPUT_CONNECTION_TYPE}I)Z
+            invoke-static { v0, p0, p1, p2 }, $CUSTOM_HELPER_CLASS->perform(${CONTEXT_TYPE}${INPUT_CONNECTION_TYPE}IZ)Z
             move-result v0
             return v0
             :original_perform
