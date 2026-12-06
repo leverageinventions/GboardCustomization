@@ -1,0 +1,507 @@
+package com.custom.gboard.extension;
+
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
+import android.view.inputmethod.InputConnection;
+
+import java.util.Locale;
+
+/**
+ * Runtime editor actions invoked by ExtraLongPressShortcutsPatch.
+ */
+public final class ExtraLongPressActionsHelper {
+
+    /*************************************************************************
+     * CONFIGURATION & ACTION CONSTANTS
+     *************************************************************************/
+
+    // Text used by Indent (T) and Unindent (R). Change to "\t" for a literal tab character.
+    private static final String TAB_TEXT = "    ";
+
+    private static final int SPECIAL_ACTION_FLAG = 0x20000000;
+    public static final int SPECIAL_INDENT = SPECIAL_ACTION_FLAG | 0x1;
+    public static final int SPECIAL_DOC_START = SPECIAL_ACTION_FLAG | 0x2;
+    public static final int SPECIAL_DOC_END = SPECIAL_ACTION_FLAG | 0x3;
+    public static final int SPECIAL_LINE_START = SPECIAL_ACTION_FLAG | 0x4;
+    public static final int SPECIAL_LINE_END = SPECIAL_ACTION_FLAG | 0x5;
+    public static final int SPECIAL_SELECT_LINE = SPECIAL_ACTION_FLAG | 0x6;
+    public static final int SPECIAL_CASE_UPPER = SPECIAL_ACTION_FLAG | 0x7;
+    public static final int SPECIAL_CASE_LOWER = SPECIAL_ACTION_FLAG | 0x8;
+    public static final int SPECIAL_CASE_CAPITALIZE = SPECIAL_ACTION_FLAG | 0x9;
+    public static final int SPECIAL_UNINDENT = SPECIAL_ACTION_FLAG | 0xA;
+    public static final int SPECIAL_SELECT_WORD = SPECIAL_ACTION_FLAG | 0xB;
+    public static final int SPECIAL_TOGGLE_COMMENT = SPECIAL_ACTION_FLAG | 0xC;
+
+    private static final String LINE_COMMENT_PREFIX = "// ";
+    private static final String BLOCK_COMMENT_OPEN = "/* ";
+    private static final String BLOCK_COMMENT_CLOSE = " */";
+
+    private ExtraLongPressActionsHelper() {
+    }
+
+    /*************************************************************************
+     * MAIN DISPATCHER & SHARED HELPERS
+     *************************************************************************/
+
+    public static boolean perform(InputConnection connection, int actionId) {
+        if (connection == null) {
+            return false;
+        }
+        switch (actionId) {
+            case SPECIAL_INDENT:
+                return performIndent(connection);
+            case SPECIAL_UNINDENT:
+                return performUnindent(connection);
+            case SPECIAL_DOC_START:
+                return connection.setSelection(0, 0);
+            case SPECIAL_DOC_END:
+                return performDocEnd(connection);
+            case SPECIAL_LINE_START:
+            case SPECIAL_LINE_END:
+            case SPECIAL_SELECT_LINE:
+                return performLineAction(connection, actionId);
+            case SPECIAL_CASE_UPPER:
+            case SPECIAL_CASE_LOWER:
+            case SPECIAL_CASE_CAPITALIZE:
+                return performCaseAction(connection, actionId);
+            case SPECIAL_SELECT_WORD:
+                return performSmartWordSelect(connection);
+            case SPECIAL_TOGGLE_COMMENT:
+                return performToggleComment(connection);
+            default:
+                return false;
+        }
+    }
+
+    private static ExtractedText getExtracted(InputConnection connection) {
+        ExtractedText extracted = connection.getExtractedText(new ExtractedTextRequest(), 0);
+        return (extracted != null && extracted.text != null) ? extracted : null;
+    }
+
+    private static int clamp(int value, int max) {
+        if (value < 0) return 0;
+        return Math.min(value, max);
+    }
+
+    /*************************************************************************
+     * DOCUMENT & LINE NAVIGATION / LINE SELECTION (B, E, H, J, K)
+     *************************************************************************/
+
+    private static boolean performDocEnd(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        int endPos = extracted.startOffset + extracted.text.length();
+        return connection.setSelection(endPos, endPos);
+    }
+
+    private static boolean performLineAction(InputConnection connection, int actionId) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        int startOffset = extracted.startOffset;
+        int cursor = clamp(extracted.selectionEnd, len);
+
+        int prevNewline = text.lastIndexOf('\n', cursor - 1);
+        int nextNewline = text.indexOf('\n', cursor);
+
+        if (actionId == SPECIAL_LINE_START) {
+            int pos = startOffset + prevNewline + 1;
+            return connection.setSelection(pos, pos);
+        }
+        if (actionId == SPECIAL_LINE_END) {
+            int pos = startOffset + (nextNewline >= 0 ? nextNewline : len);
+            return connection.setSelection(pos, pos);
+        }
+        // SPECIAL_SELECT_LINE: includes previous '\n', excludes current line's trailing '\n'.
+        int selStart = startOffset + (prevNewline >= 0 ? prevNewline : 0);
+        int selEnd = startOffset + (nextNewline >= 0 ? nextNewline : len);
+        return connection.setSelection(selStart, selEnd);
+    }
+
+    /*************************************************************************
+     * INDENT & UNINDENT (T, R)
+     *************************************************************************/
+
+    private static boolean performIndent(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return connection.commitText(TAB_TEXT, 1);
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+
+        // No selection: insert TAB_TEXT directly at the cursor position.
+        if (selStart == selEnd) {
+            return connection.commitText(TAB_TEXT, 1);
+        }
+
+        int blockStart = text.lastIndexOf('\n', selStart - 1) + 1;
+        int effectiveEnd = (selEnd > selStart && text.charAt(selEnd - 1) == '\n') ? selEnd - 1 : selEnd;
+        int nextNewline = text.indexOf('\n', effectiveEnd);
+        int blockEnd = nextNewline >= 0 ? nextNewline : len;
+
+        String[] lines = text.substring(blockStart, blockEnd).split("\n", -1);
+        StringBuilder indented = new StringBuilder(blockEnd - blockStart + lines.length * TAB_TEXT.length());
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) indented.append('\n');
+            indented.append(TAB_TEXT).append(lines[i]);
+        }
+
+        int newSelStart = selStart + TAB_TEXT.length();
+        int newSelEnd = selEnd + lines.length * TAB_TEXT.length();
+
+        connection.beginBatchEdit();
+        connection.setSelection(startOffset + blockStart, startOffset + blockEnd);
+        connection.commitText(indented.toString(), 1);
+        connection.setSelection(startOffset + newSelStart, startOffset + newSelEnd);
+        connection.endBatchEdit();
+        return true;
+    }
+
+    private static boolean performUnindent(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+        boolean hadSelection = selStart < selEnd;
+
+        // No selection: remove TAB_TEXT, a single tab, or up to TAB_TEXT.length() spaces immediately left of cursor.
+        if (!hadSelection) {
+            int removed = countIndentBeforeCursor(text, selStart);
+            if (removed == 0) {
+                return false;
+            }
+            int newPos = startOffset + selStart - removed;
+            connection.beginBatchEdit();
+            connection.setSelection(newPos, startOffset + selStart);
+            connection.commitText("", 1);
+            connection.endBatchEdit();
+            return true;
+        }
+
+        int blockStart = text.lastIndexOf('\n', selStart - 1) + 1;
+        int effectiveEnd = (text.charAt(selEnd - 1) == '\n') ? selEnd - 1 : selEnd;
+        int nextNewline = text.indexOf('\n', effectiveEnd);
+        int blockEnd = nextNewline >= 0 ? nextNewline : len;
+
+        String[] lines = text.substring(blockStart, blockEnd).split("\n", -1);
+        StringBuilder unindented = new StringBuilder(blockEnd - blockStart);
+        int removedFirstLine = 0;
+        int totalRemoved = 0;
+
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) unindented.append('\n');
+            String line = lines[i];
+            int removed = countLeadingIndent(line);
+            if (i == 0) removedFirstLine = removed;
+            totalRemoved += removed;
+            unindented.append(line.substring(removed));
+        }
+
+        if (totalRemoved == 0) {
+            return false;
+        }
+
+        int newSelStart = Math.max(blockStart, selStart - removedFirstLine);
+        int newSelEnd = Math.max(newSelStart, selEnd - totalRemoved);
+
+        connection.beginBatchEdit();
+        connection.setSelection(startOffset + blockStart, startOffset + blockEnd);
+        connection.commitText(unindented.toString(), 1);
+        connection.setSelection(startOffset + newSelStart, startOffset + newSelEnd);
+        connection.endBatchEdit();
+        return true;
+    }
+
+    private static int countIndentBeforeCursor(String text, int cursor) {
+        if (cursor <= 0) {
+            return 0;
+        }
+        int tabLen = TAB_TEXT.length();
+        if (tabLen > 0 && cursor >= tabLen
+                && text.regionMatches(cursor - tabLen, TAB_TEXT, 0, tabLen)) {
+            return tabLen;
+        }
+        if (text.charAt(cursor - 1) == '\t') {
+            return 1;
+        }
+        int maxSpaces = Math.max(tabLen, 4);
+        int count = 0;
+        while (count < maxSpaces && cursor - 1 - count >= 0
+                && text.charAt(cursor - 1 - count) == ' ') {
+            count++;
+        }
+        return count;
+    }
+
+    private static int countLeadingIndent(String line) {
+        if (line.isEmpty()) {
+            return 0;
+        }
+        if (!TAB_TEXT.isEmpty() && line.startsWith(TAB_TEXT)) {
+            return TAB_TEXT.length();
+        }
+        if (line.charAt(0) == '\t') {
+            return 1;
+        }
+        int maxSpaces = Math.max(TAB_TEXT.length(), 4);
+        int count = 0;
+        while (count < line.length() && count < maxSpaces && line.charAt(count) == ' ') {
+            count++;
+        }
+        return count;
+    }
+
+    /*************************************************************************
+     * CASE TRANSFORMATIONS: UPPER, LOWER, SENTENCE CASE (U, L, S)
+     *************************************************************************/
+
+    private static boolean performCaseAction(InputConnection connection, int actionId) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+        int origCursor = selEnd;
+        boolean hadSelection = selStart < selEnd;
+
+        int targetStart = selStart;
+        int targetEnd = selEnd;
+        if (!hadSelection) {
+            while (targetStart > 0 && Character.isLetter(text.charAt(targetStart - 1))) {
+                targetStart--;
+            }
+            while (targetEnd < len && Character.isLetter(text.charAt(targetEnd))) {
+                targetEnd++;
+            }
+            if (targetStart == targetEnd) {
+                return false;
+            }
+        }
+
+        String original = text.substring(targetStart, targetEnd);
+        Locale locale = Locale.getDefault();
+        String transformed;
+        if (actionId == SPECIAL_CASE_UPPER) {
+            transformed = original.toUpperCase(locale);
+        } else if (actionId == SPECIAL_CASE_LOWER) {
+            transformed = original.toLowerCase(locale);
+        } else {
+            transformed = toSentenceCase(original, locale);
+        }
+
+        connection.beginBatchEdit();
+        connection.setSelection(startOffset + targetStart, startOffset + targetEnd);
+        connection.commitText(transformed, 1);
+        if (hadSelection) {
+            connection.setSelection(
+                    startOffset + targetStart,
+                    startOffset + targetStart + transformed.length());
+        } else {
+            connection.setSelection(startOffset + origCursor, startOffset + origCursor);
+        }
+        connection.endBatchEdit();
+        return true;
+    }
+
+    private static String toSentenceCase(String input, Locale locale) {
+        String lower = input.toLowerCase(locale);
+        StringBuilder result = new StringBuilder(lower.length());
+        boolean capitalizeNext = true;
+        boolean sawSentenceEnd = false;
+
+        for (int i = 0; i < lower.length(); i++) {
+            char ch = lower.charAt(i);
+            if (Character.isLetter(ch)) {
+                if (capitalizeNext) {
+                    result.append(String.valueOf(ch).toUpperCase(locale));
+                    capitalizeNext = false;
+                    sawSentenceEnd = false;
+                } else {
+                    result.append(ch);
+                }
+            } else if (ch == '\n') {
+                result.append(ch);
+                capitalizeNext = true;
+                sawSentenceEnd = false;
+            } else if (ch == '.' || ch == '!' || ch == '?') {
+                result.append(ch);
+                sawSentenceEnd = true;
+            } else if (Character.isWhitespace(ch)) {
+                result.append(ch);
+                if (sawSentenceEnd) {
+                    capitalizeNext = true;
+                    sawSentenceEnd = false;
+                }
+            } else if (isOpeningPunctuation(ch)) {
+                result.append(ch);
+            } else {
+                result.append(ch);
+                sawSentenceEnd = false;
+            }
+        }
+        return result.toString();
+    }
+
+    private static boolean isOpeningPunctuation(char ch) {
+        return ch == '¡' || ch == '¿' || ch == '"' || ch == '\''
+                || ch == '(' || ch == '[' || ch == '«' || ch == '—';
+    }
+
+    /*************************************************************************
+     * SMART TWO-STEP WORD SELECTION (W)
+     *************************************************************************/
+
+    private static boolean performSmartWordSelect(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+
+        int newStart = selStart;
+        int newEnd = selEnd;
+
+        if (selStart == selEnd) {
+            // Step 1: Select pure letters under the cursor.
+            while (newStart > 0 && Character.isLetter(text.charAt(newStart - 1))) {
+                newStart--;
+            }
+            while (newEnd < len && Character.isLetter(text.charAt(newEnd))) {
+                newEnd++;
+            }
+            if (newStart == newEnd) {
+                while (newStart > 0 && Character.isLetterOrDigit(text.charAt(newStart - 1))) {
+                    newStart--;
+                }
+                while (newEnd < len && Character.isLetterOrDigit(text.charAt(newEnd))) {
+                    newEnd++;
+                }
+            }
+        } else {
+            // Step 2: Expand across hyphen (-), dot (.), and underscore (_) joiners without trailing punctuation.
+            while (newStart > 0) {
+                char prev = text.charAt(newStart - 1);
+                if (Character.isLetterOrDigit(prev)) {
+                    newStart--;
+                } else if (isCompoundSeparator(prev) && newStart >= 2
+                        && Character.isLetterOrDigit(text.charAt(newStart - 2))) {
+                    newStart--;
+                } else {
+                    break;
+                }
+            }
+            while (newEnd < len) {
+                char next = text.charAt(newEnd);
+                if (Character.isLetterOrDigit(next)) {
+                    newEnd++;
+                } else if (isCompoundSeparator(next) && newEnd + 1 < len
+                        && Character.isLetterOrDigit(text.charAt(newEnd + 1))) {
+                    newEnd++;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if (newStart == selStart && newEnd == selEnd) {
+            return false;
+        }
+        return connection.setSelection(startOffset + newStart, startOffset + newEnd);
+    }
+
+    private static boolean isCompoundSeparator(char ch) {
+        return ch == '-' || ch == '.' || ch == '_';
+    }
+
+    /*************************************************************************
+     * SMART COMMENT TOGGLE: LINE (// ) & BLOCK (/*  */) (I)
+     *************************************************************************/
+
+    private static boolean performToggleComment(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return connection.commitText(LINE_COMMENT_PREFIX, 1);
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+
+        if (selStart == selEnd) {
+            int prefixLen = LINE_COMMENT_PREFIX.length();
+            if (selStart >= prefixLen
+                    && text.regionMatches(selStart - prefixLen, LINE_COMMENT_PREFIX, 0, prefixLen)) {
+                connection.beginBatchEdit();
+                connection.setSelection(startOffset + selStart - prefixLen, startOffset + selStart);
+                connection.commitText("", 1);
+                connection.endBatchEdit();
+                return true;
+            }
+            return connection.commitText(LINE_COMMENT_PREFIX, 1);
+        }
+
+        String selected = text.substring(selStart, selEnd);
+        int openLen = BLOCK_COMMENT_OPEN.length();
+        int closeLen = BLOCK_COMMENT_CLOSE.length();
+
+        // Case A: "/* " and " */" immediately surround the selection -> unwrap and keep selected.
+        if (selStart >= openLen && selEnd + closeLen <= len
+                && text.regionMatches(selStart - openLen, BLOCK_COMMENT_OPEN, 0, openLen)
+                && text.regionMatches(selEnd, BLOCK_COMMENT_CLOSE, 0, closeLen)) {
+            int newStart = startOffset + selStart - openLen;
+            connection.beginBatchEdit();
+            connection.setSelection(newStart, startOffset + selEnd + closeLen);
+            connection.commitText(selected, 1);
+            connection.setSelection(newStart, newStart + selected.length());
+            connection.endBatchEdit();
+            return true;
+        }
+
+        // Case B: Selection itself includes "/* " and " */" -> unwrap and keep inner text selected.
+        if (selected.length() >= openLen + closeLen
+                && selected.startsWith(BLOCK_COMMENT_OPEN)
+                && selected.endsWith(BLOCK_COMMENT_CLOSE)) {
+            String inner = selected.substring(openLen, selected.length() - closeLen);
+            int newStart = startOffset + selStart;
+            connection.beginBatchEdit();
+            connection.setSelection(newStart, startOffset + selEnd);
+            connection.commitText(inner, 1);
+            connection.setSelection(newStart, newStart + inner.length());
+            connection.endBatchEdit();
+            return true;
+        }
+
+        // Case C: Wrap selection with "/* " and " */" and keep the inner text selected.
+        String wrapped = BLOCK_COMMENT_OPEN + selected + BLOCK_COMMENT_CLOSE;
+        int innerStart = startOffset + selStart + openLen;
+        connection.beginBatchEdit();
+        connection.setSelection(startOffset + selStart, startOffset + selEnd);
+        connection.commitText(wrapped, 1);
+        connection.setSelection(innerStart, innerStart + selected.length());
+        connection.endBatchEdit();
+        return true;
+    }
+}
