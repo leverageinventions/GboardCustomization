@@ -8,6 +8,8 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Runtime editor actions invoked by ExtraLongPressShortcutsPatch.
@@ -43,6 +45,12 @@ public final class ExtraLongPressActionsHelper {
     private static final String LINE_COMMENT_PREFIX = "// ";
     private static final String BLOCK_COMMENT_OPEN = "/* ";
     private static final String BLOCK_COMMENT_CLOSE = " */";
+
+    // Matches block comments with flexible whitespace (spaces, tabs, newlines) and optional trailing spaces.
+    private static final Pattern BLOCK_COMMENT_PATTERN =
+            Pattern.compile("^/\\*\\s([\\s\\S]*)\\s\\*/\\s*$");
+    private static final Pattern NESTED_BLOCK_END_PATTERN =
+            Pattern.compile("\\*\\s/");
 
     private ExtraLongPressActionsHelper() {
     }
@@ -142,7 +150,7 @@ public final class ExtraLongPressActionsHelper {
     }
 
     /*************************************************************************
-     * DOCUMENT & LINE NAVIGATION / LINE SELECTION (B, E, H, J, K)
+     * DOCUMENT & LINE NAVIGATION / TWO-STEP LINE SELECTION (B, E, H, J, K)
      *************************************************************************/
 
     private static boolean performDocEnd(InputConnection connection) {
@@ -164,21 +172,61 @@ public final class ExtraLongPressActionsHelper {
         int startOffset = extracted.startOffset;
         int cursor = clamp(extracted.selectionEnd, len);
 
-        int prevNewline = text.lastIndexOf('\n', cursor - 1);
-        int nextNewline = text.indexOf('\n', cursor);
-
         if (actionId == SPECIAL_LINE_START) {
+            int prevNewline = text.lastIndexOf('\n', cursor - 1);
             int pos = startOffset + prevNewline + 1;
             return connection.setSelection(pos, pos);
         }
         if (actionId == SPECIAL_LINE_END) {
+            int nextNewline = text.indexOf('\n', cursor);
             int pos = startOffset + (nextNewline >= 0 ? nextNewline : len);
             return connection.setSelection(pos, pos);
         }
-        // SPECIAL_SELECT_LINE: includes previous '\n', excludes current line's trailing '\n'.
-        int selStart = startOffset + (prevNewline >= 0 ? prevNewline : 0);
-        int selEnd = startOffset + (nextNewline >= 0 ? nextNewline : len);
-        return connection.setSelection(selStart, selEnd);
+
+        // SPECIAL_SELECT_LINE:
+        // - No selection: Step 1 selects current line text without previous '\n'.
+        // - Existing selection (1 or more lines): expands from '\n' before first selected line
+        //   to the end of the last selected line (excluding trailing '\n').
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+
+        int newStart;
+        int newEnd;
+
+        if (selStart == selEnd) {
+            int prevNewline = text.lastIndexOf('\n', selStart - 1);
+            int nextNewline = text.indexOf('\n', selStart);
+            int lineStart = prevNewline + 1;
+            int lineEnd = nextNewline >= 0 ? nextNewline : len;
+
+            if (lineStart == lineEnd && prevNewline >= 0) {
+                // Empty line: select its preceding newline directly so it can be deleted.
+                newStart = prevNewline;
+                newEnd = lineEnd;
+            } else {
+                newStart = lineStart;
+                newEnd = lineEnd;
+            }
+        } else {
+            if (text.charAt(selStart) == '\n') {
+                // Already anchored on the preceding newline; do not creep into the previous line.
+                newStart = selStart;
+            } else {
+                int prevNewline = text.lastIndexOf('\n', selStart - 1);
+                newStart = prevNewline >= 0 ? prevNewline : 0;
+            }
+
+            int effectiveEnd = (selEnd > selStart && text.charAt(selEnd - 1) == '\n')
+                    ? selEnd - 1
+                    : selEnd;
+            int nextNewline = text.indexOf('\n', effectiveEnd);
+            newEnd = nextNewline >= 0 ? nextNewline : len;
+        }
+
+        if (newStart == selStart && newEnd == selEnd) {
+            return false;
+        }
+        return connection.setSelection(startOffset + newStart, startOffset + newEnd);
     }
 
     /*************************************************************************
@@ -369,7 +417,6 @@ public final class ExtraLongPressActionsHelper {
                     : sentence;
         }
 
-        // Skip no-op edits so Undo history stays clean.
         if (transformed.equals(original)) {
             return false;
         }
@@ -523,7 +570,7 @@ public final class ExtraLongPressActionsHelper {
     }
 
     /*************************************************************************
-     * SMART COMMENT TOGGLE: LINE & BLOCK COMMENTS (I)
+     * SMART COMMENT TOGGLE: LINE & NESTED-SAFE BLOCK COMMENTS (I)
      *************************************************************************/
 
     private static boolean performToggleComment(InputConnection connection) {
@@ -536,9 +583,40 @@ public final class ExtraLongPressActionsHelper {
         int startOffset = extracted.startOffset;
         int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
         int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+        int prefixLen = LINE_COMMENT_PREFIX.length();
 
         if (selStart == selEnd) {
-            int prefixLen = LINE_COMMENT_PREFIX.length();
+            // If cursor is inside a word, toggle "// " at the first non-whitespace char of the line.
+            boolean inWord = selStart > 0 && selStart < len
+                    && isWordIdentifierChar(text.charAt(selStart - 1))
+                    && isWordIdentifierChar(text.charAt(selStart));
+            if (inWord) {
+                int lineStart = text.lastIndexOf('\n', selStart - 1) + 1;
+                int nextNl = text.indexOf('\n', selStart);
+                int lineEnd = nextNl >= 0 ? nextNl : len;
+                int textStart = lineStart;
+                while (textStart < lineEnd && Character.isWhitespace(text.charAt(textStart))) {
+                    textStart++;
+                }
+                boolean hasLineComment = textStart + prefixLen <= lineEnd
+                        && text.regionMatches(textStart, LINE_COMMENT_PREFIX, 0, prefixLen);
+                connection.beginBatchEdit();
+                if (hasLineComment) {
+                    int newCursor = startOffset + Math.max(textStart, selStart - prefixLen);
+                    connection.setSelection(startOffset + textStart, startOffset + textStart + prefixLen);
+                    connection.commitText("", 1);
+                    connection.setSelection(newCursor, newCursor);
+                } else {
+                    int newCursor = startOffset + selStart + prefixLen;
+                    connection.setSelection(startOffset + textStart, startOffset + textStart);
+                    connection.commitText(LINE_COMMENT_PREFIX, 1);
+                    connection.setSelection(newCursor, newCursor);
+                }
+                connection.endBatchEdit();
+                return true;
+            }
+
+            // Otherwise, toggle "// " directly at the cursor position.
             if (selStart >= prefixLen
                     && text.regionMatches(selStart - prefixLen, LINE_COMMENT_PREFIX, 0, prefixLen)) {
                 connection.beginBatchEdit();
@@ -551,25 +629,33 @@ public final class ExtraLongPressActionsHelper {
         }
 
         String selected = text.substring(selStart, selEnd);
+
+        // Whitespace-only selection: replace with "// " ready to type a comment.
+        if (selected.trim().isEmpty()) {
+            return connection.commitText(LINE_COMMENT_PREFIX, 1);
+        }
+
         int openLen = BLOCK_COMMENT_OPEN.length();
         int closeLen = BLOCK_COMMENT_CLOSE.length();
 
+        // Case A: Block delimiters immediately surround the selection -> unwrap & restore nested ends.
         if (selStart >= openLen && selEnd + closeLen <= len
                 && text.regionMatches(selStart - openLen, BLOCK_COMMENT_OPEN, 0, openLen)
                 && text.regionMatches(selEnd, BLOCK_COMMENT_CLOSE, 0, closeLen)) {
+            String restored = unescapeNestedBlockEnd(selected);
             int newStart = startOffset + selStart - openLen;
             connection.beginBatchEdit();
             connection.setSelection(newStart, startOffset + selEnd + closeLen);
-            connection.commitText(selected, 1);
-            connection.setSelection(newStart, newStart + selected.length());
+            connection.commitText(restored, 1);
+            connection.setSelection(newStart, newStart + restored.length());
             connection.endBatchEdit();
             return true;
         }
 
-        if (selected.length() >= openLen + closeLen
-                && selected.startsWith(BLOCK_COMMENT_OPEN)
-                && selected.endsWith(BLOCK_COMMENT_CLOSE)) {
-            String inner = selected.substring(openLen, selected.length() - closeLen);
+        // Case B: Selection itself includes block delimiters (flexible whitespace) -> unwrap & restore.
+        Matcher blockMatcher = BLOCK_COMMENT_PATTERN.matcher(selected);
+        if (blockMatcher.matches()) {
+            String inner = unescapeNestedBlockEnd(blockMatcher.group(1));
             int newStart = startOffset + selStart;
             connection.beginBatchEdit();
             connection.setSelection(newStart, startOffset + selEnd);
@@ -579,13 +665,27 @@ public final class ExtraLongPressActionsHelper {
             return true;
         }
 
-        String wrapped = BLOCK_COMMENT_OPEN + selected + BLOCK_COMMENT_CLOSE;
+        // Case C: Wrap selection with block delimiters, escaping any internal closing tokens.
+        String escaped = escapeNestedBlockEnd(selected);
+        String wrapped = BLOCK_COMMENT_OPEN + escaped + BLOCK_COMMENT_CLOSE;
         int innerStart = startOffset + selStart + openLen;
         connection.beginBatchEdit();
         connection.setSelection(startOffset + selStart, startOffset + selEnd);
         connection.commitText(wrapped, 1);
-        connection.setSelection(innerStart, innerStart + selected.length());
+        connection.setSelection(innerStart, innerStart + escaped.length());
         connection.endBatchEdit();
         return true;
+    }
+
+    private static boolean isWordIdentifierChar(char ch) {
+        return Character.isLetterOrDigit(ch) || ch == '_';
+    }
+
+    private static String escapeNestedBlockEnd(String input) {
+        return input.replace("*/", "* /");
+    }
+
+    private static String unescapeNestedBlockEnd(String input) {
+        return NESTED_BLOCK_END_PATTERN.matcher(input).replaceAll("*/");
     }
 }
