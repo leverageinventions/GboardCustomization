@@ -105,13 +105,13 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "t",
         actionCode = -0x27b3,
-        label = "|→|",
+        label = "→|",
         dispatchId = SPECIAL_INDENT,
     ),
     ExtraShortcut(
         letter = "r",
         actionCode = -0x27bc,
-        label = "|←|",
+        label = "|←",
         dispatchId = SPECIAL_UNINDENT,
     ),
     ExtraShortcut(
@@ -193,7 +193,7 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "i",
         actionCode = -0x27be,
-        label = "//-",
+        label = "//",
         dispatchId = SPECIAL_TOGGLE_COMMENT,
     ),
 )
@@ -216,7 +216,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val extraLongPressShortcutsPatch = patch(
     name = "Extra Long-Press Editing Shortcuts",
-    description = "Adds Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Indent/Unindent (T/R), Word Select (W), Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Line/Doc navigation (H/J/B/E/K), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
+    description = "Adds Ctrl+Z/Ctrl+Shift+Z Undo/Redo (Z/Y), Clear All (G), Indent/Unindent (T/R), Word Select (W), Smart Comment Toggle (I), Sentence/Title Case (S), Upper/Lower (U/L), Two-Step Line/Multiline Select (K), Line/Doc navigation (H/J/B/E), Escape (Q), Forward Delete (D), and Plain/Formatted Paste (V/F).",
     default = true,
 ) {
     compatibleWith(
