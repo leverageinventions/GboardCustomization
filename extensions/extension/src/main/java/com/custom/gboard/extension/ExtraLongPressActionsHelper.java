@@ -1,5 +1,8 @@
 package com.custom.gboard.extension;
 
+import android.os.SystemClock;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
@@ -31,6 +34,13 @@ public final class ExtraLongPressActionsHelper {
     public static final int SPECIAL_UNINDENT = SPECIAL_ACTION_FLAG | 0xA;
     public static final int SPECIAL_SELECT_WORD = SPECIAL_ACTION_FLAG | 0xB;
     public static final int SPECIAL_TOGGLE_COMMENT = SPECIAL_ACTION_FLAG | 0xC;
+    public static final int SPECIAL_CLEAR_ALL = SPECIAL_ACTION_FLAG | 0xD;
+    public static final int SPECIAL_UNDO = SPECIAL_ACTION_FLAG | 0xE;
+    public static final int SPECIAL_REDO = SPECIAL_ACTION_FLAG | 0xF;
+
+    private static final int CONTEXT_MENU_SELECT_ALL = 0x0102001F; // android.R.id.selectAll
+    private static final int CONTEXT_MENU_UNDO = 0x01020032;       // android.R.id.undo
+    private static final int CONTEXT_MENU_REDO = 0x01020033;       // android.R.id.redo
 
     private static final String LINE_COMMENT_PREFIX = "// ";
     private static final String BLOCK_COMMENT_OPEN = "/* ";
@@ -68,6 +78,12 @@ public final class ExtraLongPressActionsHelper {
                 return performSmartWordSelect(connection);
             case SPECIAL_TOGGLE_COMMENT:
                 return performToggleComment(connection);
+            case SPECIAL_CLEAR_ALL:
+                return performClearAll(connection);
+            case SPECIAL_UNDO:
+                return performUndoRedo(connection, true);
+            case SPECIAL_REDO:
+                return performUndoRedo(connection, false);
             default:
                 return false;
         }
@@ -81,6 +97,52 @@ public final class ExtraLongPressActionsHelper {
     private static int clamp(int value, int max) {
         if (value < 0) return 0;
         return Math.min(value, max);
+    }
+
+    /*************************************************************************
+     * HYBRID UNDO / REDO & CLEAR ALL (Z, Y, G)
+     *************************************************************************/
+
+    private static boolean performUndoRedo(InputConnection connection, boolean isUndo) {
+        int contextMenuId = isUndo ? CONTEXT_MENU_UNDO : CONTEXT_MENU_REDO;
+        if (connection.performContextMenuAction(contextMenuId)) {
+            return true;
+        }
+        // Fallback for code editors (e.g. QuickEdit, Acode) that listen for Ctrl+Z / Ctrl+Y.
+        int keyCode = isUndo ? KeyEvent.KEYCODE_Z : KeyEvent.KEYCODE_Y;
+        int metaState = KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON;
+        long now = SystemClock.uptimeMillis();
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
+        KeyEvent down = new KeyEvent(
+                now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
+        KeyEvent up = new KeyEvent(
+                now, now, KeyEvent.ACTION_UP, keyCode, 0, metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags);
+        connection.sendKeyEvent(down);
+        connection.sendKeyEvent(up);
+        return true;
+    }
+
+    private static boolean performClearAll(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted != null) {
+            int len = extracted.text.length();
+            if (len == 0) {
+                return false;
+            }
+            int start = extracted.startOffset;
+            connection.beginBatchEdit();
+            connection.setSelection(start, start + len);
+            connection.commitText("", 1);
+            connection.endBatchEdit();
+            return true;
+        }
+        connection.beginBatchEdit();
+        connection.performContextMenuAction(CONTEXT_MENU_SELECT_ALL);
+        connection.commitText("", 1);
+        connection.endBatchEdit();
+        return true;
     }
 
     /*************************************************************************
@@ -138,7 +200,6 @@ public final class ExtraLongPressActionsHelper {
         int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
         int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
 
-        // No selection: insert TAB_TEXT directly at the cursor position.
         if (selStart == selEnd) {
             return connection.commitText(TAB_TEXT, 1);
         }
@@ -178,7 +239,6 @@ public final class ExtraLongPressActionsHelper {
         int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
         boolean hadSelection = selStart < selEnd;
 
-        // No selection: remove TAB_TEXT, a single tab, or up to TAB_TEXT.length() spaces immediately left of cursor.
         if (!hadSelection) {
             int removed = countIndentBeforeCursor(text, selStart);
             if (removed == 0) {
@@ -244,7 +304,8 @@ public final class ExtraLongPressActionsHelper {
                 && text.charAt(cursor - 1 - count) == ' ') {
             count++;
         }
-        return count;
+        // Require at least 2 spaces so a single space is never removed.
+        return count >= 2 ? count : 0;
     }
 
     private static int countLeadingIndent(String line) {
@@ -262,11 +323,12 @@ public final class ExtraLongPressActionsHelper {
         while (count < line.length() && count < maxSpaces && line.charAt(count) == ' ') {
             count++;
         }
-        return count;
+        // Require at least 2 spaces so a single space is never removed.
+        return count >= 2 ? count : 0;
     }
 
     /*************************************************************************
-     * CASE TRANSFORMATIONS: UPPER, LOWER, SENTENCE CASE (U, L, S)
+     * CASE TRANSFORMATIONS: UPPER, LOWER, SENTENCE / TITLE CASE (U, L, S)
      *************************************************************************/
 
     private static boolean performCaseAction(InputConnection connection, int actionId) {
@@ -304,7 +366,10 @@ public final class ExtraLongPressActionsHelper {
         } else if (actionId == SPECIAL_CASE_LOWER) {
             transformed = original.toLowerCase(locale);
         } else {
-            transformed = toSentenceCase(original, locale);
+            String sentence = toSentenceCase(original, locale);
+            transformed = (hadSelection && sentence.equals(original))
+                    ? toTitleCase(original, locale)
+                    : sentence;
         }
 
         connection.beginBatchEdit();
@@ -360,6 +425,28 @@ public final class ExtraLongPressActionsHelper {
         return result.toString();
     }
 
+    private static String toTitleCase(String input, Locale locale) {
+        String lower = input.toLowerCase(locale);
+        StringBuilder result = new StringBuilder(lower.length());
+        boolean capitalizeNext = true;
+
+        for (int i = 0; i < lower.length(); i++) {
+            char ch = lower.charAt(i);
+            if (Character.isLetter(ch)) {
+                if (capitalizeNext) {
+                    result.append(String.valueOf(ch).toUpperCase(locale));
+                    capitalizeNext = false;
+                } else {
+                    result.append(ch);
+                }
+            } else {
+                result.append(ch);
+                capitalizeNext = true;
+            }
+        }
+        return result.toString();
+    }
+
     private static boolean isOpeningPunctuation(char ch) {
         return ch == '¡' || ch == '¿' || ch == '"' || ch == '\''
                 || ch == '(' || ch == '[' || ch == '«' || ch == '—';
@@ -384,7 +471,6 @@ public final class ExtraLongPressActionsHelper {
         int newEnd = selEnd;
 
         if (selStart == selEnd) {
-            // Step 1: Select pure letters under the cursor.
             while (newStart > 0 && Character.isLetter(text.charAt(newStart - 1))) {
                 newStart--;
             }
@@ -400,7 +486,6 @@ public final class ExtraLongPressActionsHelper {
                 }
             }
         } else {
-            // Step 2: Expand across hyphen (-), dot (.), and underscore (_) joiners without trailing punctuation.
             while (newStart > 0) {
                 char prev = text.charAt(newStart - 1);
                 if (Character.isLetterOrDigit(prev)) {
@@ -467,7 +552,6 @@ public final class ExtraLongPressActionsHelper {
         int openLen = BLOCK_COMMENT_OPEN.length();
         int closeLen = BLOCK_COMMENT_CLOSE.length();
 
-        // Case A: "/* " and " */" immediately surround the selection -> unwrap and keep selected.
         if (selStart >= openLen && selEnd + closeLen <= len
                 && text.regionMatches(selStart - openLen, BLOCK_COMMENT_OPEN, 0, openLen)
                 && text.regionMatches(selEnd, BLOCK_COMMENT_CLOSE, 0, closeLen)) {
@@ -480,7 +564,6 @@ public final class ExtraLongPressActionsHelper {
             return true;
         }
 
-        // Case B: Selection itself includes "/* " and " */" -> unwrap and keep inner text selected.
         if (selected.length() >= openLen + closeLen
                 && selected.startsWith(BLOCK_COMMENT_OPEN)
                 && selected.endsWith(BLOCK_COMMENT_CLOSE)) {
@@ -494,7 +577,6 @@ public final class ExtraLongPressActionsHelper {
             return true;
         }
 
-        // Case C: Wrap selection with "/* " and " */" and keep the inner text selected.
         String wrapped = BLOCK_COMMENT_OPEN + selected + BLOCK_COMMENT_CLOSE;
         int innerStart = startOffset + selStart + openLen;
         connection.beginBatchEdit();
