@@ -436,7 +436,7 @@ public final class ExtraLongPressActionsHelper {
     }
 
     /*************************************************************************
-     * SMART COMMENT TOGGLE: LINE (// ) & BLOCK (/*  */) (I)
+     * SMART COMMENT TOGGLE: LINE & BLOCK COMMENTS (I)
      *************************************************************************/
 
     private static boolean performToggleComment(InputConnection connection) {
