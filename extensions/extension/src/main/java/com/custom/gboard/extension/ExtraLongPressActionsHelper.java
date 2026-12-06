@@ -1,5 +1,8 @@
 package com.custom.gboard.extension;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.os.SystemClock;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -40,6 +43,9 @@ public final class ExtraLongPressActionsHelper {
     public static final int SPECIAL_UNDO = SPECIAL_ACTION_FLAG | 0xE;
     public static final int SPECIAL_REDO = SPECIAL_ACTION_FLAG | 0xF;
     public static final int SPECIAL_CASUAL_MSG = SPECIAL_ACTION_FLAG | 0x10;
+    public static final int SPECIAL_FIND_NEXT = SPECIAL_ACTION_FLAG | 0x11;
+    public static final int SPECIAL_FIND_PREV = SPECIAL_ACTION_FLAG | 0x12;
+    public static final int SPECIAL_REPLACE_ALL = SPECIAL_ACTION_FLAG | 0x13;
 
     private static final int CONTEXT_MENU_SELECT_ALL = 0x0102001F; // android.R.id.selectAll
 
@@ -63,6 +69,9 @@ public final class ExtraLongPressActionsHelper {
     private static final Pattern CASUAL_TRAILING_PERIOD =
             Pattern.compile("(?<!\\.)\\.(?!\\.)$");
 
+    // In-memory last search query shared by Find Next (N), Find Previous (P), and Replace All (O).
+    private static volatile String lastSearchQuery = "";
+
     private ExtraLongPressActionsHelper() {
     }
 
@@ -70,7 +79,7 @@ public final class ExtraLongPressActionsHelper {
      * MAIN DISPATCHER & SHARED HELPERS
      *************************************************************************/
 
-    public static boolean perform(InputConnection connection, int actionId) {
+    public static boolean perform(Context context, InputConnection connection, int actionId) {
         if (connection == null) {
             return false;
         }
@@ -103,6 +112,12 @@ public final class ExtraLongPressActionsHelper {
                 return performUndoRedo(connection, false);
             case SPECIAL_CASUAL_MSG:
                 return performCasualMessage(connection);
+            case SPECIAL_FIND_NEXT:
+                return performFind(connection, true);
+            case SPECIAL_FIND_PREV:
+                return performFind(connection, false);
+            case SPECIAL_REPLACE_ALL:
+                return performReplaceAll(context, connection);
             default:
                 return false;
         }
@@ -261,14 +276,16 @@ public final class ExtraLongPressActionsHelper {
         int blockEnd = nextNewline >= 0 ? nextNewline : len;
 
         String[] lines = text.substring(blockStart, blockEnd).split("\n", -1);
-        StringBuilder indented = new StringBuilder(blockEnd - blockStart + lines.length * TAB_TEXT.length());
+        int addedPerLine = TAB_TEXT.length();
+        StringBuilder indented = new StringBuilder(blockEnd - blockStart + lines.length * addedPerLine);
         for (int i = 0; i < lines.length; i++) {
             if (i > 0) indented.append('\n');
             indented.append(TAB_TEXT).append(lines[i]);
         }
 
-        int newSelStart = selStart + TAB_TEXT.length();
-        int newSelEnd = selEnd + lines.length * TAB_TEXT.length();
+        int newLen = len + lines.length * addedPerLine;
+        int newSelStart = clamp(selStart + addedPerLine, newLen);
+        int newSelEnd = clamp(selEnd + lines.length * addedPerLine, newLen);
 
         connection.beginBatchEdit();
         connection.setSelection(startOffset + blockStart, startOffset + blockEnd);
@@ -640,7 +657,6 @@ public final class ExtraLongPressActionsHelper {
         int openLen = BLOCK_COMMENT_OPEN.length();
         int closeLen = BLOCK_COMMENT_CLOSE.length();
 
-        // Case A: Block delimiters immediately surround the selection -> unwrap & depth-safe restore.
         if (selStart >= openLen && selEnd + closeLen <= len
                 && text.regionMatches(selStart - openLen, BLOCK_COMMENT_OPEN, 0, openLen)
                 && text.regionMatches(selEnd, BLOCK_COMMENT_CLOSE, 0, closeLen)) {
@@ -654,7 +670,6 @@ public final class ExtraLongPressActionsHelper {
             return true;
         }
 
-        // Case B: Selection itself includes block delimiters (flexible whitespace) -> unwrap & restore.
         Matcher blockMatcher = BLOCK_COMMENT_PATTERN.matcher(selected);
         if (blockMatcher.matches()) {
             String inner = unescapeNestedBlockEnd(blockMatcher.group(1));
@@ -667,7 +682,6 @@ public final class ExtraLongPressActionsHelper {
             return true;
         }
 
-        // Case C: Wrap selection with block delimiters, escaping any internal closing tokens.
         String escaped = escapeNestedBlockEnd(selected);
         String wrapped = BLOCK_COMMENT_OPEN + escaped + BLOCK_COMMENT_CLOSE;
         int innerStart = startOffset + selStart + openLen;
@@ -687,10 +701,6 @@ public final class ExtraLongPressActionsHelper {
         return input.replace("*/", "* /");
     }
 
-    /**
-     * Depth-aware unescape: restores "* /" to closing token only for top-level blocks (depth <= 1),
-     * keeping deeper nested blocks escaped so multi-level comments remain syntactically valid.
-     */
     private static String unescapeNestedBlockEnd(String input) {
         int len = input.length();
         StringBuilder result = new StringBuilder(len);
@@ -770,22 +780,13 @@ public final class ExtraLongPressActionsHelper {
         }
         Locale locale = Locale.getDefault();
 
-        // 1. Merge consecutive questions ("? ¿Next?" -> ", next?").
         String res = replaceWithTransform(CASUAL_CONSECUTIVE_QUESTIONS, input,
                 m -> ", " + m.group(1).toLowerCase(locale));
-
-        // 2. Strip inverted Spanish opening marks.
         res = CASUAL_OPEN_MARKS.matcher(res).replaceAll("");
-
-        // 3. Lowercase letter following ellipsis ("... Next" -> "... next").
         res = replaceWithTransform(CASUAL_ELLIPSIS, res,
                 m -> m.group(1) + " " + m.group(2).toLowerCase(locale));
-
-        // 4. Convert mid-message single period + uppercase to ", " + lowercase.
         res = replaceWithTransform(CASUAL_PERIOD_MID, res,
                 m -> ", " + m.group(1).toLowerCase(locale));
-
-        // 5. Remove single trailing period and trim.
         res = CASUAL_TRAILING_PERIOD.matcher(res).replaceAll("").trim();
         return res;
     }
@@ -802,5 +803,159 @@ public final class ExtraLongPressActionsHelper {
         }
         matcher.appendTail(buffer);
         return buffer.toString();
+    }
+
+    /*************************************************************************
+     * FIND NEXT, FIND PREVIOUS & REPLACE ALL (N, P, O)
+     *************************************************************************/
+
+    private static boolean performFind(InputConnection connection, boolean forward) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        if (len == 0) {
+            return false;
+        }
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+        boolean hadSelection = selStart < selEnd;
+
+        String query;
+        if (hadSelection) {
+            query = text.substring(selStart, selEnd);
+            lastSearchQuery = query;
+        } else if (lastSearchQuery != null && !lastSearchQuery.isEmpty()) {
+            query = lastSearchQuery;
+        } else {
+            // No selection and no prior query: extract the word under the cursor as initial query.
+            int wordStart = selStart;
+            int wordEnd = selStart;
+            while (wordStart > 0 && Character.isLetter(text.charAt(wordStart - 1))) {
+                wordStart--;
+            }
+            while (wordEnd < len && Character.isLetter(text.charAt(wordEnd))) {
+                wordEnd++;
+            }
+            if (wordStart == wordEnd) {
+                return false;
+            }
+            query = text.substring(wordStart, wordEnd);
+            lastSearchQuery = query;
+            selStart = wordStart;
+            selEnd = wordEnd;
+            hadSelection = true;
+        }
+
+        Pattern pattern = Pattern.compile(query, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        Matcher matcher = pattern.matcher(text);
+
+        int matchStart = -1;
+        int matchEnd = -1;
+
+        if (forward) {
+            int searchFrom = hadSelection ? selEnd : selStart;
+            if (searchFrom <= len && matcher.find(searchFrom)) {
+                matchStart = matcher.start();
+                matchEnd = matcher.end();
+            } else if (matcher.find(0)) {
+                matchStart = matcher.start();
+                matchEnd = matcher.end();
+            }
+        } else {
+            int lastBeforeStart = -1;
+            int lastBeforeEnd = -1;
+            int wrapStart = -1;
+            int wrapEnd = -1;
+
+            while (matcher.find()) {
+                int s = matcher.start();
+                int e = matcher.end();
+                boolean isBefore = hadSelection ? (e <= selStart) : (s < selStart);
+                if (isBefore) {
+                    lastBeforeStart = s;
+                    lastBeforeEnd = e;
+                }
+                wrapStart = s;
+                wrapEnd = e;
+            }
+
+            if (lastBeforeStart >= 0) {
+                matchStart = lastBeforeStart;
+                matchEnd = lastBeforeEnd;
+            } else if (wrapStart >= 0) {
+                matchStart = wrapStart;
+                matchEnd = wrapEnd;
+            }
+        }
+
+        if (matchStart < 0) {
+            return false;
+        }
+        return connection.setSelection(startOffset + matchStart, startOffset + matchEnd);
+    }
+
+    private static boolean performReplaceAll(Context context, InputConnection connection) {
+        String replacement = getClipboardText(context);
+        if (replacement == null) {
+            return false;
+        }
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return false;
+        }
+        String text = extracted.text.toString();
+        int len = text.length();
+        if (len == 0) {
+            return false;
+        }
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+        int origCursor = selEnd;
+
+        String query;
+        if (selStart < selEnd) {
+            query = text.substring(selStart, selEnd);
+            lastSearchQuery = query;
+        } else if (lastSearchQuery != null && !lastSearchQuery.isEmpty()) {
+            query = lastSearchQuery;
+        } else {
+            return false;
+        }
+
+        Pattern pattern = Pattern.compile(query, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        String replaced = pattern.matcher(text).replaceAll(Matcher.quoteReplacement(replacement));
+        if (replaced.equals(text)) {
+            return false;
+        }
+
+        int newCursor = startOffset + Math.min(origCursor, replaced.length());
+        connection.beginBatchEdit();
+        connection.setSelection(startOffset, startOffset + len);
+        connection.commitText(replaced, 1);
+        connection.setSelection(newCursor, newCursor);
+        connection.endBatchEdit();
+        return true;
+    }
+
+    private static String getClipboardText(Context context) {
+        if (context == null) {
+            return null;
+        }
+        ClipboardManager manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager == null || !manager.hasPrimaryClip()) {
+            return null;
+        }
+        ClipData clip = manager.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        // Use getText() rather than coerceToText() so non-text clips (e.g. images) are ignored safely.
+        CharSequence text = clip.getItemAt(0).getText();
+        return text != null ? text.toString() : null;
     }
 }
