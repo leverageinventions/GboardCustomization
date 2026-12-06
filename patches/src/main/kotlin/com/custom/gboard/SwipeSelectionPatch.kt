@@ -1,5 +1,6 @@
 package com.custom.gboard
 
+import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.patch.Compatibility
@@ -11,6 +12,12 @@ private const val SOFT_KEYBOARD_VIEW =
 private const val SWIPE_HELPER =
     "Lcom/custom/gboard/extension/SwipeSelectionHelper;"
 
+private object StartInputViewFingerprint : Fingerprint(
+    name = "onStartInputView",
+    returnType = "V",
+    parameters = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
+)
+
 @Suppress("unused")
 val swipeSelectionPatch = bytecodePatch(
     name = "SwipeSelection",
@@ -20,30 +27,17 @@ val swipeSelectionPatch = bytecodePatch(
     extendWith("extensions/gboard-custom-actions.mpe")
 
     execute {
-        // 1. Capture active InputMethodService without hardcoded obfuscated class names.
-        var imeHooked = false
-        for (classDef in classes) {
-            val startInputViewMethod = classDef.methods.firstOrNull { method ->
-                method.name == "onStartInputView" &&
-                    method.parameterTypes == listOf(
-                        "Landroid/view/inputmethod/EditorInfo;",
-                        "Z",
-                    ) &&
-                    method.returnType == "V"
-            } ?: continue
+        // 1. Capture active InputMethodService and reset state when the keyboard hides.
+        StartInputViewFingerprint.method.addInstructions(
+            0,
+            """
+                invoke-static {p0}, $SWIPE_HELPER->setActiveService(Landroid/inputmethodservice/InputMethodService;)V
+            """.trimIndent(),
+        )
 
-            val mutableClass = mutableClassDefBy(classDef.type)
-            mutableClass.methods.firstOrNull { method ->
-                method.name == startInputViewMethod.name &&
-                    method.parameterTypes == startInputViewMethod.parameterTypes
-            }?.addInstructions(
-                0,
-                """
-                    invoke-static {p0}, $SWIPE_HELPER->setActiveService(Landroid/inputmethodservice/InputMethodService;)V
-                """.trimIndent(),
-            )
-
-            mutableClass.methods.firstOrNull { method ->
+        mutableClassDefBy(StartInputViewFingerprint.originalClassDef.type)
+            .methods
+            .firstOrNull { method ->
                 method.name == "onWindowHidden" &&
                     method.parameterTypes.isEmpty() &&
                     method.returnType == "V"
@@ -53,14 +47,6 @@ val swipeSelectionPatch = bytecodePatch(
                     invoke-static {}, $SWIPE_HELPER->resetState()V
                 """.trimIndent(),
             )
-
-            imeHooked = true
-            break
-        }
-
-        if (!imeHooked) {
-            error("Could not locate Gboard InputMethodService.onStartInputView(EditorInfo, boolean).")
-        }
 
         // 2. Intercept SoftKeyboardView.dispatchTouchEvent(MotionEvent)Z.
         val softKeyboardViewClass = mutableClassDefBy(SOFT_KEYBOARD_VIEW)
