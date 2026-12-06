@@ -5,8 +5,9 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "patches/**"
+    paths-ignore:
+      - 'patches-bundle.json'
+      - 'README.md'
 
 permissions:
   contents: write
@@ -18,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Auto-bump patch version
         id: version
@@ -38,7 +41,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.14.4'
+          gradle-version: '9.3.1'
 
       - name: Build Morphe patch bundle
         env:
@@ -54,26 +57,42 @@ jobs:
           echo "mpp_file=${MPP_FILE}" >> "$GITHUB_OUTPUT"
           echo "mpp_name=${MPP_NAME}" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare release notes
+        run: |
+          DATE_STR=$(date -u +"%Y-%m-%d")
+          PREV_TAG=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log "${PREV_TAG}..HEAD" --no-merges --grep='\[skip ci\]' --invert-grep --pretty=format:'- %s')
+          else
+            COMMITS=$(git log -1 --pretty=format:'- %s')
+          fi
+          if [ -z "$COMMITS" ]; then
+            COMMITS=$(git log -1 --pretty=format:'- %s')
+          fi
+          {
+            printf '## %s (%s)\n\n' "${{ steps.version.outputs.tag }}" "$DATE_STR"
+            printf '%s\n' "$COMMITS"
+          } > release-notes.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
+          body_path: release-notes.md
           files: ${{ steps.meta.outputs.mpp_file }}
 
       - name: Update patches-bundle.json
         run: |
           CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%S")
           DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.tag }}/${{ steps.meta.outputs.mpp_name }}"
-          cat <<EOF > patches-bundle.json
-          {
-            "created_at": "${CREATED_AT}",
-            "description": "Custom ARGB color overrides for GboardWu Snippets & Scripts floating panel (${{ steps.version.outputs.tag }}).",
-            "download_url": "${DOWNLOAD_URL}",
-            "signature_download_url": "",
-            "version": "${{ steps.version.outputs.version }}"
-          }
-          EOF
+          jq -n \
+            --arg created_at "$CREATED_AT" \
+            --rawfile description release-notes.md \
+            --arg download_url "$DOWNLOAD_URL" \
+            --arg version "${{ steps.version.outputs.version }}" \
+            '{created_at: $created_at, description: ($description | sub("\\s+$"; "")), download_url: $download_url, signature_download_url: "", version: $version}' \
+            > patches-bundle.json
 
       - name: Commit version bump and patches-bundle.json
         run: |
