@@ -46,8 +46,14 @@ public final class ExtraLongPressActionsHelper {
     public static final int SPECIAL_FIND_NEXT = SPECIAL_ACTION_FLAG | 0x11;
     public static final int SPECIAL_FIND_PREV = SPECIAL_ACTION_FLAG | 0x12;
     public static final int SPECIAL_REPLACE_ALL = SPECIAL_ACTION_FLAG | 0x13;
+    public static final int SPECIAL_SELECT_ALL = SPECIAL_ACTION_FLAG | 0x14;
+    public static final int SPECIAL_COPY = SPECIAL_ACTION_FLAG | 0x15;
+    public static final int SPECIAL_CUT = SPECIAL_ACTION_FLAG | 0x16;
+    public static final int SPECIAL_PASTE_PLAIN = SPECIAL_ACTION_FLAG | 0x17;
 
     private static final int CONTEXT_MENU_SELECT_ALL = 0x0102001F; // android.R.id.selectAll
+    private static final int CONTEXT_MENU_CUT = 0x01020020;        // android.R.id.cut
+    private static final int CONTEXT_MENU_COPY = 0x01020021;       // android.R.id.copy
 
     private static final String LINE_COMMENT_PREFIX = "// ";
     private static final String BLOCK_COMMENT_OPEN = "/* ";
@@ -79,7 +85,11 @@ public final class ExtraLongPressActionsHelper {
      * MAIN DISPATCHER & SHARED HELPERS
      *************************************************************************/
 
-    public static boolean perform(Context context, InputConnection connection, int actionId) {
+    public static boolean perform(
+            Context context,
+            InputConnection connection,
+            int actionId,
+            boolean selectAllWhenUnselected) {
         if (connection == null) {
             return false;
         }
@@ -118,6 +128,14 @@ public final class ExtraLongPressActionsHelper {
                 return performFind(connection, false);
             case SPECIAL_REPLACE_ALL:
                 return performReplaceAll(context, connection);
+            case SPECIAL_SELECT_ALL:
+                return performSelectAll(connection);
+            case SPECIAL_COPY:
+                return performCopyOrCut(context, connection, false, selectAllWhenUnselected);
+            case SPECIAL_CUT:
+                return performCopyOrCut(context, connection, true, selectAllWhenUnselected);
+            case SPECIAL_PASTE_PLAIN:
+                return performPastePlain(context, connection);
             default:
                 return false;
         }
@@ -131,6 +149,131 @@ public final class ExtraLongPressActionsHelper {
     private static int clamp(int value, int max) {
         if (value < 0) return 0;
         return Math.min(value, max);
+    }
+
+    /*************************************************************************
+     * UNIVERSAL SELECT ALL, COPY, CUT & PLAIN PASTE (A, C, X, V)
+     *************************************************************************/
+
+    private static boolean performSelectAll(InputConnection connection) {
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted != null) {
+            int len = extracted.text.length();
+            if (len == 0) {
+                return false;
+            }
+            int start = extracted.startOffset;
+            return connection.setSelection(start, start + len);
+        }
+        return connection.performContextMenuAction(CONTEXT_MENU_SELECT_ALL);
+    }
+
+    private static boolean performCopyOrCut(
+            Context context,
+            InputConnection connection,
+            boolean isCut,
+            boolean selectAllWhenUnselected) {
+        if (context == null) {
+            return connection.performContextMenuAction(isCut ? CONTEXT_MENU_CUT : CONTEXT_MENU_COPY);
+        }
+
+        // Fast path: check currently selected text directly (works even in WebViews without ExtractedText).
+        CharSequence directSelection = connection.getSelectedText(0);
+        if (directSelection != null && directSelection.length() > 0) {
+            if (!setClipboardText(context, directSelection.toString())) {
+                return false;
+            }
+            if (isCut) {
+                connection.beginBatchEdit();
+                connection.commitText("", 1);
+                connection.endBatchEdit();
+            }
+            return true;
+        }
+
+        // Secondary path: use ExtractedText to inspect selection or apply selectAllWhenUnselected.
+        ExtractedText extracted = getExtracted(connection);
+        if (extracted == null) {
+            return connection.performContextMenuAction(isCut ? CONTEXT_MENU_CUT : CONTEXT_MENU_COPY);
+        }
+
+        String text = extracted.text.toString();
+        int len = text.length();
+        if (len == 0) {
+            return false;
+        }
+        int startOffset = extracted.startOffset;
+        int selStart = clamp(Math.min(extracted.selectionStart, extracted.selectionEnd), len);
+        int selEnd = clamp(Math.max(extracted.selectionStart, extracted.selectionEnd), len);
+
+        if (selStart < selEnd) {
+            String selected = text.substring(selStart, selEnd);
+            if (!setClipboardText(context, selected)) {
+                return false;
+            }
+            if (isCut) {
+                connection.beginBatchEdit();
+                connection.setSelection(startOffset + selStart, startOffset + selEnd);
+                connection.commitText("", 1);
+                connection.endBatchEdit();
+            }
+            return true;
+        }
+
+        // Nothing selected: respect Jason's "Select all when nothing is selected" setting.
+        if (!selectAllWhenUnselected) {
+            return false;
+        }
+        if (!setClipboardText(context, text)) {
+            return false;
+        }
+        if (isCut) {
+            connection.beginBatchEdit();
+            connection.setSelection(startOffset, startOffset + len);
+            connection.commitText("", 1);
+            connection.endBatchEdit();
+        }
+        return true;
+    }
+
+    private static boolean performPastePlain(Context context, InputConnection connection) {
+        String clipText = getClipboardText(context);
+        if (clipText == null || clipText.isEmpty()) {
+            return false;
+        }
+        connection.beginBatchEdit();
+        connection.commitText(clipText, 1);
+        connection.endBatchEdit();
+        return true;
+    }
+
+    private static boolean setClipboardText(Context context, String text) {
+        if (context == null || text == null) {
+            return false;
+        }
+        ClipboardManager manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager == null) {
+            return false;
+        }
+        manager.setPrimaryClip(ClipData.newPlainText("text", text));
+        return true;
+    }
+
+    private static String getClipboardText(Context context) {
+        if (context == null) {
+            return null;
+        }
+        ClipboardManager manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager == null || !manager.hasPrimaryClip()) {
+            return null;
+        }
+        ClipData clip = manager.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        // Use getText() rather than coerceToText() so non-text clips (e.g. images) are ignored safely.
+        CharSequence text = clip.getItemAt(0).getText();
+        return text != null ? text.toString() : null;
     }
 
     /*************************************************************************
@@ -831,7 +974,6 @@ public final class ExtraLongPressActionsHelper {
         } else if (lastSearchQuery != null && !lastSearchQuery.isEmpty()) {
             query = lastSearchQuery;
         } else {
-            // No selection and no prior query: extract the word under the cursor as initial query.
             int wordStart = selStart;
             int wordEnd = selStart;
             while (wordStart > 0 && Character.isLetter(text.charAt(wordStart - 1))) {
@@ -940,22 +1082,5 @@ public final class ExtraLongPressActionsHelper {
         connection.setSelection(newCursor, newCursor);
         connection.endBatchEdit();
         return true;
-    }
-
-    private static String getClipboardText(Context context) {
-        if (context == null) {
-            return null;
-        }
-        ClipboardManager manager = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (manager == null || !manager.hasPrimaryClip()) {
-            return null;
-        }
-        ClipData clip = manager.getPrimaryClip();
-        if (clip == null || clip.getItemCount() == 0) {
-            return null;
-        }
-        // Use getText() rather than coerceToText() so non-text clips (e.g. images) are ignored safely.
-        CharSequence text = clip.getItemAt(0).getText();
-        return text != null ? text.toString() : null;
     }
 }
