@@ -27,9 +27,14 @@ public final class SwipeSelectionHelper {
      *                        CONFIGURATION CONSTANTS                         *
      **************************************************************************/
 
-    // SwipeSelection Pro defaults (18 dp deadzone, 9 dp per character, linear).
-    private static final float DEADZONE_DP = 18.0f;
-    private static final float STEP_DP = 9.0f;
+    // Horizontal SwipeSelection Pro defaults (18 dp deadzone, 9 dp per char, linear).
+    private static final float HORIZONTAL_DEADZONE_DP = 18.0f;
+    private static final float HORIZONTAL_STEP_DP = 9.0f;
+
+    // Vertical precision defaults (24 dp deadzone, 34 dp per line, strict 1.4x cone).
+    private static final float VERTICAL_DEADZONE_DP = 24.0f;
+    private static final float VERTICAL_STEP_DP = 34.0f;
+    private static final float VERTICAL_AXIS_RATIO = 1.4f;
 
     // Include Spacebar in SwipeSelection (set to false to exclude Spacebar).
     private static final boolean INCLUDE_SPACEBAR = true;
@@ -37,11 +42,11 @@ public final class SwipeSelectionHelper {
     // Minimum keyboard height (dp) to skip header/suggestion strip views.
     private static final float MIN_KEYBOARD_HEIGHT_DP = 120.0f;
 
-    // Guard against hijacking long-press popups (A-Z editing shortcuts).
+    // Guard against hijacking long-press popups (A-Z shortcuts) and Delete hold-repeat.
     private static final long LONG_PRESS_GUARD_MS = 220L;
 
-    // Delay before flushing buffered Shift/Delete down event for hold-repeat.
-    private static final long MODIFIER_HOLD_DELAY_MS = 300L;
+    // Delay before flushing buffered Shift down event for long-press Caps Lock.
+    private static final long SHIFT_HOLD_DELAY_MS = 300L;
 
     /**************************************************************************
      *                          INTERNAL STATE                                *
@@ -54,6 +59,10 @@ public final class SwipeSelectionHelper {
     private static final int STATE_SELECTING_FROM_DELETE = 4;
     private static final int STATE_PASSTHROUGH = 5;
 
+    private static final int AXIS_NONE = 0;
+    private static final int AXIS_HORIZONTAL = 1;
+    private static final int AXIS_VERTICAL = 2;
+
     private static final int KEY_IGNORED = 0;
     private static final int KEY_CURSOR = 1;
     private static final int KEY_SHIFT = 2;
@@ -63,24 +72,28 @@ public final class SwipeSelectionHelper {
     private static WeakReference<ViewGroup> activeViewRef = new WeakReference<>(null);
 
     private static int state = STATE_IDLE;
+    private static int activeAxis = AXIS_NONE;
     private static int initialKeyType = KEY_IGNORED;
     private static int activePointerId = MotionEvent.INVALID_POINTER_ID;
 
     private static float downX = 0f;
     private static float downY = 0f;
     private static float lastStepX = 0f;
-    private static float deadZonePx = 0f;
-    private static float stepPx = 0f;
+    private static float lastStepY = 0f;
+    private static float horizontalDeadZonePx = 0f;
+    private static float horizontalStepPx = 0f;
+    private static float verticalDeadZonePx = 0f;
+    private static float verticalStepPx = 0f;
     private static long downTimeMs = 0L;
 
     // Re-entrancy guard when replaying synthetic events to SoftKeyboardView.
     private static boolean isReplayingEvent = false;
 
-    // Buffered ACTION_DOWN for Shift/Delete so swiping never triggers a tap or delete.
-    private static MotionEvent bufferedModifierDown = null;
-    private static Runnable pendingHoldRunnable = null;
+    // Buffered ACTION_DOWN for Shift only so swiping never toggles Shift/Caps Lock.
+    private static MotionEvent bufferedShiftDown = null;
+    private static Runnable pendingShiftHoldRunnable = null;
 
-    // Granular selection tracking (anchor stays fixed, focus moves per step).
+    // Granular horizontal selection tracking (anchor stays fixed, focus moves per step).
     private static boolean useExactSelectionRange = false;
     private static int selectionAnchor = 0;
     private static int selectionFocus = 0;
@@ -101,9 +114,10 @@ public final class SwipeSelectionHelper {
     }
 
     public static void resetState() {
-        cancelPendingHold();
-        recycleBufferedDown();
+        cancelPendingShiftHold();
+        recycleBufferedShiftDown();
         state = STATE_IDLE;
+        activeAxis = AXIS_NONE;
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         useExactSelectionRange = false;
@@ -132,10 +146,10 @@ public final class SwipeSelectionHelper {
             return false;
         }
 
-        // Multi-touch while still pending: flush buffered modifier (e.g. Shift+letter) and pass through.
+        // Multi-touch while pending: flush buffered Shift (e.g. Shift+letter) and pass through.
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
             if (state == STATE_PENDING) {
-                flushBufferedDownAndPassthrough(keyboardView);
+                flushBufferedShiftAndPassthrough(keyboardView);
                 return false;
             }
             return isSwipeActive();
@@ -179,19 +193,23 @@ public final class SwipeSelectionHelper {
         downX = event.getX();
         downY = event.getY();
         lastStepX = downX;
+        lastStepY = downY;
         downTimeMs = event.getEventTime();
-        deadZonePx = dpToPx(keyboardView, DEADZONE_DP);
-        stepPx = dpToPx(keyboardView, STEP_DP);
+        horizontalDeadZonePx = dpToPx(keyboardView, HORIZONTAL_DEADZONE_DP);
+        horizontalStepPx = dpToPx(keyboardView, HORIZONTAL_STEP_DP);
+        verticalDeadZonePx = dpToPx(keyboardView, VERTICAL_DEADZONE_DP);
+        verticalStepPx = dpToPx(keyboardView, VERTICAL_STEP_DP);
+        activeAxis = AXIS_NONE;
         state = STATE_PENDING;
 
-        // Buffer ACTION_DOWN on Shift and Delete so swiping never toggles Shift or deletes a char.
-        if (keyType == KEY_SHIFT || keyType == KEY_DELETE) {
-            bufferedModifierDown = MotionEvent.obtain(event);
-            scheduleModifierHoldFlush(keyboardView);
+        // Buffer ACTION_DOWN on Shift only so swiping never toggles Shift or cycles case.
+        if (keyType == KEY_SHIFT) {
+            bufferedShiftDown = MotionEvent.obtain(event);
+            scheduleShiftHoldFlush(keyboardView);
             return true;
         }
 
-        // Normal letter keys and Spacebar pass ACTION_DOWN immediately (zero typing latency).
+        // Letters, Spacebar, and Delete pass ACTION_DOWN immediately (0 ms latency).
         return false;
     }
 
@@ -205,8 +223,8 @@ public final class SwipeSelectionHelper {
         float currentY = event.getY(pointerIndex);
 
         if (state == STATE_PENDING) {
-            // If the finger stayed still long enough for a long-press, yield to Gboard popups (A-Z).
-            if (initialKeyType == KEY_CURSOR
+            // Yield to Gboard long-press popups (A-Z) and native Delete hold-to-repeat.
+            if (initialKeyType != KEY_SHIFT
                     && (event.getEventTime() - downTimeMs) > LONG_PRESS_GUARD_MS) {
                 state = STATE_PASSTHROUGH;
                 return false;
@@ -217,29 +235,48 @@ public final class SwipeSelectionHelper {
             float absDx = Math.abs(dx);
             float absDy = Math.abs(dy);
 
-            // Cancel before activation if the initial motion is clearly vertical.
-            if (absDy >= deadZonePx && absDy > absDx) {
-                flushBufferedDownAndPassthrough(keyboardView);
-                return false;
-            }
-
-            if (absDx >= deadZonePx && absDx >= absDy) {
-                activateSwipe(keyboardView, event, currentX, dx);
+            // 1. Horizontal lock (18 dp, horizontal dominant).
+            if (absDx >= horizontalDeadZonePx && absDx >= absDy) {
+                activateSwipe(keyboardView, event, currentX, currentY, AXIS_HORIZONTAL, dx);
                 return true;
             }
 
-            // While pending on buffered Shift/Delete, swallow minor jitter until threshold or release.
-            return bufferedModifierDown != null;
+            // 2. Strict vertical lock (24 dp, |dy| > |dx| * 1.4).
+            if (absDy >= verticalDeadZonePx) {
+                if (absDy > absDx * VERTICAL_AXIS_RATIO) {
+                    activateSwipe(keyboardView, event, currentX, currentY, AXIS_VERTICAL, dy);
+                    return true;
+                }
+                if (absDx >= horizontalDeadZonePx) {
+                    // Ambiguous steep diagonal: release to Gboard cleanly.
+                    flushBufferedShiftAndPassthrough(keyboardView);
+                    return false;
+                }
+            }
+
+            // While pending on buffered Shift, swallow minor jitter until threshold or release.
+            return bufferedShiftDown != null;
         }
 
-        // Active horizontal tracking: ignore vertical thumb drift completely.
+        // Active locked-axis tracking: completely ignore drift on the perpendicular axis.
         if (isSwipeActive()) {
-            float deltaFromLastStep = currentX - lastStepX;
-            if (Math.abs(deltaFromLastStep) >= stepPx) {
-                int steps = (int) (deltaFromLastStep / stepPx);
-                if (steps != 0) {
-                    lastStepX += steps * stepPx;
-                    dispatchSteps(keyboardView, steps);
+            if (activeAxis == AXIS_HORIZONTAL) {
+                float deltaX = currentX - lastStepX;
+                if (Math.abs(deltaX) >= horizontalStepPx) {
+                    int steps = (int) (deltaX / horizontalStepPx);
+                    if (steps != 0) {
+                        lastStepX += steps * horizontalStepPx;
+                        dispatchHorizontalSteps(keyboardView, steps);
+                    }
+                }
+            } else if (activeAxis == AXIS_VERTICAL) {
+                float deltaY = currentY - lastStepY;
+                if (Math.abs(deltaY) >= verticalStepPx) {
+                    int steps = (int) (deltaY / verticalStepPx);
+                    if (steps != 0) {
+                        lastStepY += steps * verticalStepPx;
+                        dispatchVerticalSteps(keyboardView, steps);
+                    }
                 }
             }
             return true;
@@ -250,11 +287,12 @@ public final class SwipeSelectionHelper {
 
     private static boolean handleActionEnd(ViewGroup keyboardView, MotionEvent event, int action) {
         boolean wasActive = isSwipeActive();
-        MotionEvent pendingDown = bufferedModifierDown;
+        MotionEvent pendingDown = bufferedShiftDown;
 
-        cancelPendingHold();
-        bufferedModifierDown = null;
+        cancelPendingShiftHold();
+        bufferedShiftDown = null;
         state = STATE_IDLE;
+        activeAxis = AXIS_NONE;
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         useExactSelectionRange = false;
@@ -267,7 +305,7 @@ public final class SwipeSelectionHelper {
             return true;
         }
 
-        // Normal tap on Shift or Delete: replay buffered ACTION_DOWN followed by ACTION_UP/CANCEL.
+        // Normal tap on Shift: replay buffered ACTION_DOWN followed by ACTION_UP.
         if (pendingDown != null) {
             try {
                 if (action == MotionEvent.ACTION_UP) {
@@ -287,14 +325,16 @@ public final class SwipeSelectionHelper {
             ViewGroup keyboardView,
             MotionEvent currentEvent,
             float currentX,
-            float initialDx) {
-        cancelPendingHold();
+            float currentY,
+            int axis,
+            float initialDelta) {
+        cancelPendingShiftHold();
 
-        if (bufferedModifierDown != null) {
-            // Shift/Delete was never sent to Gboard; simply drop the buffered down event.
-            recycleBufferedDown();
+        if (bufferedShiftDown != null) {
+            // Shift was never sent to Gboard; simply drop the buffered down event.
+            recycleBufferedShiftDown();
         } else {
-            // Cancel the pending letter/Spacebar press in Gboard and dismiss key preview popup.
+            // Cancel the pending letter, Spacebar, or Delete press in Gboard cleanly.
             MotionEvent cancelEvent = MotionEvent.obtain(currentEvent);
             cancelEvent.setAction(MotionEvent.ACTION_CANCEL);
             try {
@@ -304,22 +344,36 @@ public final class SwipeSelectionHelper {
             }
         }
 
+        activeAxis = axis;
+        lastStepX = currentX;
+        lastStepY = currentY;
+
         if (initialKeyType == KEY_SHIFT) {
             state = STATE_SELECTING_FROM_SHIFT;
-            initializeSelectionTracking(keyboardView, true);
+            if (axis == AXIS_HORIZONTAL) {
+                initializeHorizontalSelection(keyboardView, true);
+            } else {
+                prepareVerticalSelectionAnchor(keyboardView, true);
+            }
         } else if (initialKeyType == KEY_DELETE) {
             state = STATE_SELECTING_FROM_DELETE;
-            initializeSelectionTracking(keyboardView, false);
+            if (axis == AXIS_HORIZONTAL) {
+                initializeHorizontalSelection(keyboardView, false);
+            } else {
+                prepareVerticalSelectionAnchor(keyboardView, false);
+            }
         } else {
             state = STATE_MOVING_CURSOR;
             useExactSelectionRange = false;
         }
 
-        lastStepX = currentX;
-
-        // Emit 1 immediate step in the drag direction so activation feels snappy.
-        int initialStep = initialDx > 0f ? 1 : -1;
-        dispatchSteps(keyboardView, initialStep);
+        // Emit 1 immediate step in the drag direction so activation feels responsive.
+        int initialStep = initialDelta > 0f ? 1 : -1;
+        if (axis == AXIS_HORIZONTAL) {
+            dispatchHorizontalSteps(keyboardView, initialStep);
+        } else {
+            dispatchVerticalSteps(keyboardView, initialStep);
+        }
     }
 
     private static boolean isSwipeActive() {
@@ -329,38 +383,38 @@ public final class SwipeSelectionHelper {
     }
 
     /**************************************************************************
-     *                    BUFFERED MODIFIER HOLD SUPPORT                      *
+     *                     BUFFERED SHIFT HOLD SUPPORT                        *
      **************************************************************************/
 
-    private static void scheduleModifierHoldFlush(ViewGroup keyboardView) {
-        cancelPendingHold();
+    private static void scheduleShiftHoldFlush(ViewGroup keyboardView) {
+        cancelPendingShiftHold();
         final WeakReference<ViewGroup> viewRef = new WeakReference<>(keyboardView);
-        pendingHoldRunnable = new Runnable() {
+        pendingShiftHoldRunnable = new Runnable() {
             @Override
             public void run() {
-                pendingHoldRunnable = null;
+                pendingShiftHoldRunnable = null;
                 ViewGroup view = viewRef.get();
-                if (view != null && state == STATE_PENDING && bufferedModifierDown != null) {
-                    flushBufferedDownAndPassthrough(view);
+                if (view != null && state == STATE_PENDING && bufferedShiftDown != null) {
+                    flushBufferedShiftAndPassthrough(view);
                 }
             }
         };
-        keyboardView.postDelayed(pendingHoldRunnable, MODIFIER_HOLD_DELAY_MS);
+        keyboardView.postDelayed(pendingShiftHoldRunnable, SHIFT_HOLD_DELAY_MS);
     }
 
-    private static void cancelPendingHold() {
+    private static void cancelPendingShiftHold() {
         ViewGroup view = activeViewRef.get();
-        if (view != null && pendingHoldRunnable != null) {
-            view.removeCallbacks(pendingHoldRunnable);
+        if (view != null && pendingShiftHoldRunnable != null) {
+            view.removeCallbacks(pendingShiftHoldRunnable);
         }
-        pendingHoldRunnable = null;
+        pendingShiftHoldRunnable = null;
     }
 
-    private static void flushBufferedDownAndPassthrough(ViewGroup keyboardView) {
-        cancelPendingHold();
+    private static void flushBufferedShiftAndPassthrough(ViewGroup keyboardView) {
+        cancelPendingShiftHold();
         state = STATE_PASSTHROUGH;
-        MotionEvent down = bufferedModifierDown;
-        bufferedModifierDown = null;
+        MotionEvent down = bufferedShiftDown;
+        bufferedShiftDown = null;
         if (down != null) {
             try {
                 replayToView(keyboardView, down);
@@ -370,10 +424,10 @@ public final class SwipeSelectionHelper {
         }
     }
 
-    private static void recycleBufferedDown() {
-        if (bufferedModifierDown != null) {
-            bufferedModifierDown.recycle();
-            bufferedModifierDown = null;
+    private static void recycleBufferedShiftDown() {
+        if (bufferedShiftDown != null) {
+            bufferedShiftDown.recycle();
+            bufferedShiftDown = null;
         }
     }
 
@@ -390,7 +444,7 @@ public final class SwipeSelectionHelper {
      *                 CURSOR & GRANULAR SELECTION DISPATCH                   *
      **************************************************************************/
 
-    private static void initializeSelectionTracking(ViewGroup keyboardView, boolean fromShift) {
+    private static void initializeHorizontalSelection(ViewGroup keyboardView, boolean fromShift) {
         useExactSelectionRange = false;
         InputConnection connection = resolveInputConnection(keyboardView);
         if (connection == null) {
@@ -425,13 +479,47 @@ public final class SwipeSelectionHelper {
         }
     }
 
-    private static void dispatchSteps(ViewGroup keyboardView, int steps) {
+    private static void prepareVerticalSelectionAnchor(ViewGroup keyboardView, boolean fromShift) {
+        useExactSelectionRange = false;
+        InputConnection connection = resolveInputConnection(keyboardView);
+        if (connection == null) {
+            return;
+        }
+
+        try {
+            ExtractedText extracted = connection.getExtractedText(new ExtractedTextRequest(), 0);
+            if (extracted != null
+                    && extracted.text != null
+                    && extracted.selectionStart >= 0
+                    && extracted.selectionEnd >= 0) {
+                int len = extracted.text.length();
+                int selMin = Math.max(0, Math.min(len, Math.min(extracted.selectionStart, extracted.selectionEnd)));
+                int selMax = Math.max(0, Math.min(len, Math.max(extracted.selectionStart, extracted.selectionEnd)));
+                if (selMin != selMax) {
+                    // Set active handle before sending Shift + DPAD_UP/DOWN.
+                    if (fromShift) {
+                        connection.setSelection(selMin, selMax);
+                    } else {
+                        connection.setSelection(selMax, selMin);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through to standard Shift + DPAD_UP/DOWN.
+        }
+    }
+
+    private static void dispatchHorizontalSteps(ViewGroup keyboardView, int steps) {
         InputConnection connection = resolveInputConnection(keyboardView);
         if (connection == null || steps == 0) {
             return;
         }
 
-        if (state == STATE_SELECTING_FROM_SHIFT || state == STATE_SELECTING_FROM_DELETE) {
+        boolean isSelecting =
+                state == STATE_SELECTING_FROM_SHIFT || state == STATE_SELECTING_FROM_DELETE;
+        int keyCode = steps > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
+
+        if (isSelecting) {
             if (useExactSelectionRange) {
                 int nextFocus = Math.max(0, Math.min(selectionTextLength, selectionFocus + steps));
                 if (nextFocus != selectionFocus) {
@@ -442,21 +530,35 @@ public final class SwipeSelectionHelper {
                         connection.setSelection(start, end);
                     } catch (Throwable ignored) {
                         useExactSelectionRange = false;
-                        sendDpadSteps(connection, steps, true);
+                        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true);
                     }
                 }
             } else {
-                sendDpadSteps(connection, steps, true);
+                sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true);
             }
             return;
         }
 
-        sendDpadSteps(connection, steps, false);
+        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), false);
     }
 
-    private static void sendDpadSteps(InputConnection connection, int steps, boolean withShift) {
-        int keyCode = steps > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
-        int count = Math.abs(steps);
+    private static void dispatchVerticalSteps(ViewGroup keyboardView, int steps) {
+        InputConnection connection = resolveInputConnection(keyboardView);
+        if (connection == null || steps == 0) {
+            return;
+        }
+
+        boolean isSelecting =
+                state == STATE_SELECTING_FROM_SHIFT || state == STATE_SELECTING_FROM_DELETE;
+        int keyCode = steps > 0 ? KeyEvent.KEYCODE_DPAD_DOWN : KeyEvent.KEYCODE_DPAD_UP;
+        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), isSelecting);
+    }
+
+    private static void sendDpadKeyEvents(
+            InputConnection connection,
+            int keyCode,
+            int count,
+            boolean withShift) {
         int metaState = withShift ? (KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON) : 0;
         int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
 
