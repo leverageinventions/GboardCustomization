@@ -36,8 +36,8 @@ public final class SwipeSelectionHelper {
     private static final float VERTICAL_STEP_DP = 18.0f;
     private static final float VERTICAL_AXIS_RATIO = 1.4f;
 
-    // Movement threshold (dp) on Delete to cancel native hold-delete early for slow swipes.
-    private static final float DELETE_EARLY_CANCEL_DP = 8.0f;
+    // Movement threshold (dp) on Letters and Delete to cancel popups/hold-delete early.
+    private static final float EARLY_CANCEL_DP = 8.0f;
 
     // Feature toggles for Spacebar and Enter.
     private static final boolean INCLUDE_SPACEBAR = true;
@@ -95,14 +95,14 @@ public final class SwipeSelectionHelper {
     private static float horizontalStepPx = 0f;
     private static float verticalDeadZonePx = 0f;
     private static float verticalStepPx = 0f;
-    private static float deleteEarlyCancelPx = 0f;
+    private static float earlyCancelPx = 0f;
     private static long downTimeMs = 0L;
 
     // Re-entrancy guard when replaying synthetic events to SoftKeyboardView.
     private static boolean isReplayingEvent = false;
 
-    // Tracks whether Delete was already cancelled early during a slow swipe.
-    private static boolean deleteCancelledEarly = false;
+    // Tracks whether a Letter or Delete press was already cancelled early during a slow swipe.
+    private static boolean keyCancelledEarly = false;
 
     // Buffered ACTION_DOWN for Shift, Spacebar, and Enter (no hold timeout).
     private static MotionEvent bufferedDown = null;
@@ -133,7 +133,7 @@ public final class SwipeSelectionHelper {
         activeAxis = AXIS_NONE;
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
-        deleteCancelledEarly = false;
+        keyCancelledEarly = false;
         useExactSelectionRange = false;
     }
 
@@ -228,7 +228,7 @@ public final class SwipeSelectionHelper {
         horizontalStepPx = dpToPx(keyboardView, HORIZONTAL_STEP_DP);
         verticalDeadZonePx = dpToPx(keyboardView, VERTICAL_DEADZONE_DP);
         verticalStepPx = dpToPx(keyboardView, VERTICAL_STEP_DP);
-        deleteEarlyCancelPx = dpToPx(keyboardView, DELETE_EARLY_CANCEL_DP);
+        earlyCancelPx = dpToPx(keyboardView, EARLY_CANCEL_DP);
         state = STATE_PENDING;
 
         // Buffer ACTION_DOWN without hold timeout on Shift, Spacebar, and Enter.
@@ -271,20 +271,17 @@ public final class SwipeSelectionHelper {
 
             // Movement-aware guard for unbuffered keys (Letters and Delete).
             if (bufferedDown == null) {
-                if (initialKeyType == KEY_DELETE) {
-                    // Cancel Gboard's Delete timer early as soon as deliberate movement starts.
-                    if (!deleteCancelledEarly
-                            && (absDx >= deleteEarlyCancelPx || absDy >= deleteEarlyCancelPx)) {
-                        sendCancelToView(keyboardView, event);
-                        deleteCancelledEarly = true;
-                    }
-                    // Only yield to native Delete hold-repeat if the finger stayed still.
-                    if (!deleteCancelledEarly && elapsedMs > DELETE_LONG_PRESS_GUARD_MS) {
-                        state = STATE_PASSTHROUGH;
-                        return false;
-                    }
-                } else if (elapsedMs > LETTER_LONG_PRESS_GUARD_MS) {
-                    // Yield to Gboard A-Z long-press popups.
+                // Cancel Gboard's preview/popup/delete timer early once deliberate movement starts.
+                if (!keyCancelledEarly
+                        && (absDx >= earlyCancelPx || absDy >= earlyCancelPx)) {
+                    sendCancelToView(keyboardView, event);
+                    keyCancelledEarly = true;
+                }
+                // Only yield to A-Z long-press popups or native Delete repeat if finger stayed still.
+                long guardMs = initialKeyType == KEY_DELETE
+                        ? DELETE_LONG_PRESS_GUARD_MS
+                        : LETTER_LONG_PRESS_GUARD_MS;
+                if (!keyCancelledEarly && elapsedMs > guardMs) {
                     state = STATE_PASSTHROUGH;
                     return false;
                 }
@@ -309,12 +306,12 @@ public final class SwipeSelectionHelper {
                         return true;
                     }
                     state = STATE_PASSTHROUGH;
-                    return deleteCancelledEarly;
+                    return keyCancelledEarly;
                 }
             }
 
-            // Swallow pending moves for buffered keys or already-cancelled slow Delete swipes.
-            return bufferedDown != null || deleteCancelledEarly;
+            // Swallow pending moves for buffered keys or already-cancelled slow swipes.
+            return bufferedDown != null || keyCancelledEarly;
         }
 
         // Active locked-axis tracking: completely ignore drift on the perpendicular axis.
@@ -346,7 +343,7 @@ public final class SwipeSelectionHelper {
 
     private static boolean handleActionEnd(ViewGroup keyboardView, MotionEvent event, int action) {
         boolean wasActive = isSwipeActive();
-        boolean wasDeleteCancelled = deleteCancelledEarly;
+        boolean wasKeyCancelled = keyCancelledEarly;
         int endedKeyType = initialKeyType;
         long pressDurationMs = event.getEventTime() - downTimeMs;
 
@@ -363,10 +360,10 @@ public final class SwipeSelectionHelper {
         activeAxis = AXIS_NONE;
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
-        deleteCancelledEarly = false;
+        keyCancelledEarly = false;
         useExactSelectionRange = false;
 
-        if (wasActive || wasDeleteCancelled) {
+        if (wasActive || wasKeyCancelled) {
             if (pendingDown != null) {
                 pendingDown.recycle();
             }
@@ -403,7 +400,7 @@ public final class SwipeSelectionHelper {
         if (bufferedDown != null) {
             // Shift/Spacebar was never sent to Gboard; simply drop the buffered down event.
             recycleBufferedDown();
-        } else if (!deleteCancelledEarly) {
+        } else if (!keyCancelledEarly) {
             // Cancel the pending letter, Delete, or unbuffered Spacebar press in Gboard.
             sendCancelToView(keyboardView, currentEvent);
         }
@@ -452,7 +449,7 @@ public final class SwipeSelectionHelper {
 
     private static void flushBufferedDownAndPassthrough(ViewGroup keyboardView) {
         state = STATE_PASSTHROUGH;
-        deleteCancelledEarly = false;
+        keyCancelledEarly = false;
         MotionEvent down = bufferedDown;
         bufferedDown = null;
         if (down != null) {
@@ -466,7 +463,7 @@ public final class SwipeSelectionHelper {
 
     private static void dropBufferedDownAndPassthrough() {
         state = STATE_PASSTHROUGH;
-        deleteCancelledEarly = false;
+        keyCancelledEarly = false;
         recycleBufferedDown();
     }
 
