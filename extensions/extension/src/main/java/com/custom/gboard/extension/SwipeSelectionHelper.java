@@ -36,23 +36,23 @@ public final class SwipeSelectionHelper {
     private static final float VERTICAL_STEP_DP = 18.0f;
     private static final float VERTICAL_AXIS_RATIO = 1.4f;
 
-    // Include Spacebar in SwipeSelection cursor control.
+    // Movement threshold (dp) on Delete to cancel native hold-delete early for slow swipes.
+    private static final float DELETE_EARLY_CANCEL_DP = 8.0f;
+
+    // Feature toggles for Spacebar and Enter.
     private static final boolean INCLUDE_SPACEBAR = true;
-
-    // Suppress Gboard's Spacebar long-press ("Change keyboard" picker dialog).
     private static final boolean DISABLE_SPACEBAR_LONG_PRESS = true;
+    private static final boolean DISABLE_ENTER_LONG_PRESS = true;
 
-    // Maximum duration (ms) for a Spacebar touch to still count as a normal tap.
-    private static final long SPACEBAR_MAX_TAP_MS = 350L;
+    // Maximum press duration (ms) for buffered keys (Shift, Spacebar, Enter) to count as a tap.
+    private static final long BUFFERED_MAX_TAP_MS = 350L;
 
     // Minimum keyboard height (dp) to skip header/suggestion strip views.
     private static final float MIN_KEYBOARD_HEIGHT_DP = 120.0f;
 
-    // Guard against hijacking long-press popups (A-Z shortcuts) and Delete hold-repeat.
-    private static final long LONG_PRESS_GUARD_MS = 220L;
-
-    // Delay before flushing buffered Shift down event for long-press Caps Lock.
-    private static final long SHIFT_HOLD_DELAY_MS = 300L;
+    // Hold guards before yielding to Gboard A-Z long-press popups or native Delete repeat.
+    private static final long LETTER_LONG_PRESS_GUARD_MS = 220L;
+    private static final long DELETE_LONG_PRESS_GUARD_MS = 320L;
 
     /**************************************************************************
      *                          INTERNAL STATE                                *
@@ -74,11 +74,11 @@ public final class SwipeSelectionHelper {
     private static final int KEY_SHIFT = 2;
     private static final int KEY_DELETE = 3;
     private static final int KEY_SPACEBAR = 4;
+    private static final int KEY_ENTER = 5;
 
     private static final int[] TEMP_LOC = new int[2];
 
     private static WeakReference<InputMethodService> activeServiceRef = new WeakReference<>(null);
-    private static WeakReference<ViewGroup> activeViewRef = new WeakReference<>(null);
 
     private static int state = STATE_IDLE;
     private static int activeAxis = AXIS_NONE;
@@ -93,14 +93,17 @@ public final class SwipeSelectionHelper {
     private static float horizontalStepPx = 0f;
     private static float verticalDeadZonePx = 0f;
     private static float verticalStepPx = 0f;
+    private static float deleteEarlyCancelPx = 0f;
     private static long downTimeMs = 0L;
 
     // Re-entrancy guard when replaying synthetic events to SoftKeyboardView.
     private static boolean isReplayingEvent = false;
 
-    // Buffered ACTION_DOWN for Shift (caps-lock safe) and Spacebar (long-press blocker).
+    // Tracks whether Delete was already cancelled early during a slow swipe.
+    private static boolean deleteCancelledEarly = false;
+
+    // Buffered ACTION_DOWN for Shift, Spacebar, and Enter (no hold timeout).
     private static MotionEvent bufferedDown = null;
-    private static Runnable pendingShiftHoldRunnable = null;
 
     // Granular horizontal selection tracking (anchor stays fixed, focus moves per step).
     private static boolean useExactSelectionRange = false;
@@ -123,14 +126,13 @@ public final class SwipeSelectionHelper {
     }
 
     public static void resetState() {
-        cancelPendingShiftHold();
         recycleBufferedDown();
         state = STATE_IDLE;
         activeAxis = AXIS_NONE;
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
+        deleteCancelledEarly = false;
         useExactSelectionRange = false;
-        activeViewRef = new WeakReference<>(null);
     }
 
     /**************************************************************************
@@ -155,12 +157,13 @@ public final class SwipeSelectionHelper {
             return false;
         }
 
-        // Multi-touch while pending: flush buffered Shift or quick Spacebar tap, then pass through.
+        // Multi-touch while pending: flush quick Shift/Spacebar/Enter taps, drop long holds.
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
             if (state == STATE_PENDING) {
-                if (initialKeyType == KEY_SPACEBAR
-                        && (event.getEventTime() - downTimeMs) >= SPACEBAR_MAX_TAP_MS) {
-                    // Long-held Spacebar: drop buffered down so picker never opens.
+                boolean isLongHold = (event.getEventTime() - downTimeMs) >= BUFFERED_MAX_TAP_MS;
+                if (bufferedDown != null
+                        && initialKeyType != KEY_SHIFT
+                        && isLongHold) {
                     dropBufferedDownAndPassthrough();
                 } else {
                     flushBufferedDownAndPassthrough(keyboardView);
@@ -207,7 +210,11 @@ public final class SwipeSelectionHelper {
             return false;
         }
 
-        activeViewRef = new WeakReference<>(keyboardView);
+        if (keyType == KEY_ENTER && !DISABLE_ENTER_LONG_PRESS) {
+            state = STATE_PASSTHROUGH;
+            return false;
+        }
+
         initialKeyType = keyType;
         activePointerId = event.getPointerId(0);
         downX = event.getX();
@@ -219,18 +226,15 @@ public final class SwipeSelectionHelper {
         horizontalStepPx = dpToPx(keyboardView, HORIZONTAL_STEP_DP);
         verticalDeadZonePx = dpToPx(keyboardView, VERTICAL_DEADZONE_DP);
         verticalStepPx = dpToPx(keyboardView, VERTICAL_STEP_DP);
+        deleteEarlyCancelPx = dpToPx(keyboardView, DELETE_EARLY_CANCEL_DP);
+        deleteCancelledEarly = false;
         activeAxis = AXIS_NONE;
         state = STATE_PENDING;
 
-        // Buffer ACTION_DOWN on Shift (with hold timer for Caps Lock).
-        if (keyType == KEY_SHIFT) {
-            bufferedDown = MotionEvent.obtain(event);
-            scheduleShiftHoldFlush(keyboardView);
-            return true;
-        }
-
-        // Buffer ACTION_DOWN on Spacebar (without hold timer) to block keyboard-picker popup.
-        if (keyType == KEY_SPACEBAR && DISABLE_SPACEBAR_LONG_PRESS) {
+        // Buffer ACTION_DOWN without hold timeout on Shift, Spacebar, and Enter.
+        if (keyType == KEY_SHIFT
+                || (keyType == KEY_SPACEBAR && DISABLE_SPACEBAR_LONG_PRESS)
+                || (keyType == KEY_ENTER && DISABLE_ENTER_LONG_PRESS)) {
             bufferedDown = MotionEvent.obtain(event);
             return true;
         }
@@ -249,11 +253,9 @@ public final class SwipeSelectionHelper {
         float currentY = event.getY(pointerIndex);
 
         if (state == STATE_PENDING) {
-            // Yield to Gboard long-press popups (A-Z) and native Delete hold-to-repeat.
-            if (bufferedDown == null
-                    && (event.getEventTime() - downTimeMs) > LONG_PRESS_GUARD_MS) {
-                state = STATE_PASSTHROUGH;
-                return false;
+            // Enter only suppresses long-press; never activates cursor swipe.
+            if (initialKeyType == KEY_ENTER) {
+                return true;
             }
 
             // If Spacebar swipe is disabled (only blocking long-press), keep swallowing moves.
@@ -265,6 +267,28 @@ public final class SwipeSelectionHelper {
             float dy = currentY - downY;
             float absDx = Math.abs(dx);
             float absDy = Math.abs(dy);
+            long elapsedMs = event.getEventTime() - downTimeMs;
+
+            // Movement-aware guard for unbuffered keys (Letters and Delete).
+            if (bufferedDown == null) {
+                if (initialKeyType == KEY_DELETE) {
+                    // Cancel Gboard's Delete timer early as soon as deliberate movement starts.
+                    if (!deleteCancelledEarly
+                            && (absDx >= deleteEarlyCancelPx || absDy >= deleteEarlyCancelPx)) {
+                        sendCancelToView(keyboardView, event);
+                        deleteCancelledEarly = true;
+                    }
+                    // Only yield to native Delete hold-repeat if the finger stayed still.
+                    if (!deleteCancelledEarly && elapsedMs > DELETE_LONG_PRESS_GUARD_MS) {
+                        state = STATE_PASSTHROUGH;
+                        return false;
+                    }
+                } else if (elapsedMs > LETTER_LONG_PRESS_GUARD_MS) {
+                    // Yield to Gboard A-Z long-press popups.
+                    state = STATE_PASSTHROUGH;
+                    return false;
+                }
+            }
 
             // 1. Horizontal lock (18 dp, horizontal dominant).
             if (absDx >= horizontalDeadZonePx && absDx >= absDy) {
@@ -279,18 +303,18 @@ public final class SwipeSelectionHelper {
                     return true;
                 }
                 if (absDx >= horizontalDeadZonePx) {
-                    // Ambiguous steep diagonal: release cleanly without triggering Spacebar picker.
-                    if (initialKeyType == KEY_SPACEBAR && DISABLE_SPACEBAR_LONG_PRESS) {
+                    // Ambiguous steep diagonal: drop buffered Shift/Spacebar so nothing fires.
+                    if (bufferedDown != null) {
                         dropBufferedDownAndPassthrough();
                         return true;
                     }
-                    flushBufferedDownAndPassthrough(keyboardView);
-                    return false;
+                    state = STATE_PASSTHROUGH;
+                    return deleteCancelledEarly;
                 }
             }
 
-            // While pending on buffered Shift/Spacebar, swallow minor jitter until threshold.
-            return bufferedDown != null;
+            // Swallow pending moves for buffered keys or already-cancelled slow Delete swipes.
+            return bufferedDown != null || deleteCancelledEarly;
         }
 
         // Active locked-axis tracking: completely ignore drift on the perpendicular axis.
@@ -322,20 +346,22 @@ public final class SwipeSelectionHelper {
 
     private static boolean handleActionEnd(ViewGroup keyboardView, MotionEvent event, int action) {
         boolean wasActive = isSwipeActive();
+        boolean wasDeleteCancelled = deleteCancelledEarly;
         int endedKeyType = initialKeyType;
         long pressDurationMs = event.getEventTime() - downTimeMs;
+        float absDx = Math.abs(event.getX() - downX);
+        float absDy = Math.abs(event.getY() - downY);
         MotionEvent pendingDown = bufferedDown;
 
-        cancelPendingShiftHold();
         bufferedDown = null;
         state = STATE_IDLE;
         activeAxis = AXIS_NONE;
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
+        deleteCancelledEarly = false;
         useExactSelectionRange = false;
-        activeViewRef = new WeakReference<>(null);
 
-        if (wasActive) {
+        if (wasActive || wasDeleteCancelled) {
             if (pendingDown != null) {
                 pendingDown.recycle();
             }
@@ -345,10 +371,10 @@ public final class SwipeSelectionHelper {
         if (pendingDown != null) {
             try {
                 if (action == MotionEvent.ACTION_UP) {
-                    // On Spacebar, drop long holds silently (no picker dialog, no stray space).
-                    boolean shouldReplay = endedKeyType != KEY_SPACEBAR
-                            || pressDurationMs < SPACEBAR_MAX_TAP_MS;
-                    if (shouldReplay) {
+                    boolean isQuickTap = pressDurationMs < BUFFERED_MAX_TAP_MS;
+                    boolean stayedInsideEnter = endedKeyType != KEY_ENTER
+                            || (absDx < horizontalDeadZonePx && absDy < verticalDeadZonePx);
+                    if (isQuickTap && stayedInsideEnter) {
                         replayToView(keyboardView, pendingDown);
                         replayToView(keyboardView, event);
                     }
@@ -369,20 +395,12 @@ public final class SwipeSelectionHelper {
             float currentY,
             int axis,
             float initialDelta) {
-        cancelPendingShiftHold();
-
         if (bufferedDown != null) {
             // Shift/Spacebar was never sent to Gboard; simply drop the buffered down event.
             recycleBufferedDown();
-        } else {
+        } else if (!deleteCancelledEarly) {
             // Cancel the pending letter, Delete, or unbuffered Spacebar press in Gboard.
-            MotionEvent cancelEvent = MotionEvent.obtain(currentEvent);
-            cancelEvent.setAction(MotionEvent.ACTION_CANCEL);
-            try {
-                replayToView(keyboardView, cancelEvent);
-            } finally {
-                cancelEvent.recycle();
-            }
+            sendCancelToView(keyboardView, currentEvent);
         }
 
         activeAxis = axis;
@@ -420,38 +438,20 @@ public final class SwipeSelectionHelper {
     }
 
     /**************************************************************************
-     *                    BUFFERED DOWN & HOLD SUPPORT                        *
+     *                    EVENT BUFFERING & REPLAY HELPERS                    *
      **************************************************************************/
 
-    private static void scheduleShiftHoldFlush(ViewGroup keyboardView) {
-        cancelPendingShiftHold();
-        final WeakReference<ViewGroup> viewRef = new WeakReference<>(keyboardView);
-        pendingShiftHoldRunnable = new Runnable() {
-            @Override
-            public void run() {
-                pendingShiftHoldRunnable = null;
-                ViewGroup view = viewRef.get();
-                if (view != null
-                        && state == STATE_PENDING
-                        && initialKeyType == KEY_SHIFT
-                        && bufferedDown != null) {
-                    flushBufferedDownAndPassthrough(view);
-                }
-            }
-        };
-        keyboardView.postDelayed(pendingShiftHoldRunnable, SHIFT_HOLD_DELAY_MS);
-    }
-
-    private static void cancelPendingShiftHold() {
-        ViewGroup view = activeViewRef.get();
-        if (view != null && pendingShiftHoldRunnable != null) {
-            view.removeCallbacks(pendingShiftHoldRunnable);
+    private static void sendCancelToView(ViewGroup keyboardView, MotionEvent sourceEvent) {
+        MotionEvent cancelEvent = MotionEvent.obtain(sourceEvent);
+        cancelEvent.setAction(MotionEvent.ACTION_CANCEL);
+        try {
+            replayToView(keyboardView, cancelEvent);
+        } finally {
+            cancelEvent.recycle();
         }
-        pendingShiftHoldRunnable = null;
     }
 
     private static void flushBufferedDownAndPassthrough(ViewGroup keyboardView) {
-        cancelPendingShiftHold();
         state = STATE_PASSTHROUGH;
         MotionEvent down = bufferedDown;
         bufferedDown = null;
@@ -465,7 +465,6 @@ public final class SwipeSelectionHelper {
     }
 
     private static void dropBufferedDownAndPassthrough() {
-        cancelPendingShiftHold();
         state = STATE_PASSTHROUGH;
         recycleBufferedDown();
     }
@@ -649,14 +648,15 @@ public final class SwipeSelectionHelper {
             if (lowerId.contains("space")) {
                 return KEY_SPACEBAR;
             }
+            if (lowerId.contains("ime_action") || lowerId.contains("enter")) {
+                return KEY_ENTER;
+            }
             if (lowerId.contains("switch_to_symbol")
                     || lowerId.contains("switch_to_alphabet")
                     || lowerId.contains("switch_to_digit")
                     || lowerId.contains("switch_to_next_language")
                     || lowerId.contains("language")
                     || lowerId.contains("globe")
-                    || lowerId.contains("ime_action")
-                    || lowerId.contains("enter")
                     || lowerId.contains("emoji")
                     || lowerId.contains("voice")
                     || lowerId.contains("mic")) {
@@ -676,12 +676,14 @@ public final class SwipeSelectionHelper {
             if (desc.contains("space") || desc.contains("espacio")) {
                 return KEY_SPACEBAR;
             }
+            if (desc.contains("enter") || desc.contains("search") || desc.contains("send")
+                    || desc.contains("done") || desc.contains("next") || "go".equals(desc)
+                    || desc.contains("buscar") || desc.contains("enviar") || desc.contains("listo")
+                    || desc.contains("siguiente") || desc.contains("intro")) {
+                return KEY_ENTER;
+            }
             if (desc.contains("symbol") || desc.contains("símbolo")
                     || desc.contains("language") || desc.contains("idioma") || desc.contains("globe")
-                    || desc.contains("enter") || desc.contains("search") || desc.contains("send")
-                    || desc.contains("done") || desc.contains("next") || desc.contains("go")
-                    || desc.contains("buscar") || desc.contains("enviar") || desc.contains("listo")
-                    || desc.contains("siguiente") || desc.contains("intro")
                     || desc.contains("emoji") || desc.contains("voice") || desc.contains("dictado")
                     || desc.contains("micr")) {
                 return KEY_IGNORED;
