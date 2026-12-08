@@ -17,7 +17,6 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,7 +27,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.animation.AccelerateDecelerateInterpolator;
-import android.view.inputmethod.InputConnection;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -36,8 +34,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import org.json.JSONObject;
 
@@ -54,15 +50,9 @@ public final class CustomSettingsHelper {
     private static final String KEY_SNIPPET_PREFIX = "digit_snippet_";
     private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
 
-    // Unique negative action codes for digit snippets 0..9 (-0x27f0 .. -0x27f9).
-    private static final int DIGIT_ACTION_BASE = -0x27f0;
-    private static final int PASTE_ICON_RES_ID = 0x7f08042e;
-
     private static final long RESTART_ICON_ROTATION_MS = 700L;
     private static final long RESTART_DELAY_MS = 500L;
 
-    private static final String QUICK_ACTION_CLASS =
-            "dev.jason.gboardpatches.extension.longpressquickactions.GboardLongPressQuickActionsPolicy$QuickAction";
     private static final String RESTART_GUARD_CLASS =
             "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
 
@@ -75,7 +65,6 @@ public final class CustomSettingsHelper {
 
     private static final String[] cachedSnippets = new String[10];
     private static volatile String cachedGeminiApiKey = "";
-    private static final Object[] cachedQuickActions = new Object[10];
 
     private CustomSettingsHelper() {
     }
@@ -162,113 +151,6 @@ public final class CustomSettingsHelper {
         editor.putString(KEY_GEMINI_API_KEY, safeKey);
         editor.apply();
         cacheLoaded = true;
-    }
-
-    /**************************************************************************
-     *                   DIGIT SNIPPET POLICY & EXECUTION                     *
-     **************************************************************************/
-
-    public static Object resolveDigitQuickAction(String pressText) {
-        if (pressText == null) {
-            return null;
-        }
-        String trimmed = pressText.trim();
-        if (trimmed.length() != 1) {
-            return null;
-        }
-        char c = trimmed.charAt(0);
-        if (c < '0' || c > '9') {
-            return null;
-        }
-        int digit = c - '0';
-        String snippet = getSnippet(digit);
-        if (snippet.isEmpty()) {
-            return null;
-        }
-        return getOrCreateQuickAction(digit);
-    }
-
-    public static boolean maybePerformDigitSnippet(InputMethodService service, int actionCode) {
-        int digit = DIGIT_ACTION_BASE - actionCode;
-        if (digit < 0 || digit > 9) {
-            return false;
-        }
-        if (service != null) {
-            ensureInitialized(service);
-        }
-        String snippet = getSnippet(digit);
-        if (snippet.isEmpty()) {
-            return true;
-        }
-        InputConnection connection = service != null ? service.getCurrentInputConnection() : null;
-        if (connection == null) {
-            return true;
-        }
-        try {
-            connection.commitText(snippet, 1);
-        } catch (Throwable ignored) {
-            // Ignore IPC errors from disconnected editors.
-        }
-        return true;
-    }
-
-    private static synchronized Object getOrCreateQuickAction(int digit) {
-        if (cachedQuickActions[digit] != null) {
-            return cachedQuickActions[digit];
-        }
-        try {
-            Class<?> quickActionClass = Class.forName(QUICK_ACTION_CLASS);
-            Constructor<?> targetCtor = null;
-            for (Constructor<?> ctor : quickActionClass.getDeclaredConstructors()) {
-                Class<?>[] params = ctor.getParameterTypes();
-                if (params.length == 4
-                        && params[0] == int.class
-                        && params[1] == int.class
-                        && params[2].isEnum()
-                        && params[3] == boolean.class) {
-                    targetCtor = ctor;
-                    break;
-                }
-            }
-            if (targetCtor == null) {
-                return null;
-            }
-
-            Class<?> shortcutEnumClass = targetCtor.getParameterTypes()[2];
-            Object pasteShortcut = null;
-            Object[] constants = shortcutEnumClass.getEnumConstants();
-            if (constants != null) {
-                for (Object constant : constants) {
-                    if ("PASTE".equals(((Enum<?>) constant).name())) {
-                        pasteShortcut = constant;
-                        break;
-                    }
-                }
-                if (pasteShortcut == null && constants.length > 0) {
-                    pasteShortcut = constants[0];
-                }
-            }
-            if (pasteShortcut == null) {
-                return null;
-            }
-
-            targetCtor.setAccessible(true);
-            int code = DIGIT_ACTION_BASE - digit;
-            Object instance = targetCtor.newInstance(code, PASTE_ICON_RES_ID, pasteShortcut, true);
-
-            Field contextMenuField = quickActionClass.getDeclaredField("contextMenuActionId");
-            contextMenuField.setAccessible(true);
-            contextMenuField.setInt(instance, code);
-
-            Field debugNameField = quickActionClass.getDeclaredField("debugName");
-            debugNameField.setAccessible(true);
-            debugNameField.set(instance, "CUSTOM_SNIPPET_" + digit);
-
-            cachedQuickActions[digit] = instance;
-            return instance;
-        } catch (Throwable ignored) {
-            return null;
-        }
     }
 
     /**************************************************************************
