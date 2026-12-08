@@ -427,6 +427,7 @@ public final class SwipeSelectionHelper {
         lastStepY = currentY;
         useExactSelectionRange = false;
 
+        boolean collapsedSelection = false;
         if (initialKeyType == KEY_SHIFT || initialKeyType == KEY_DELETE) {
             state = STATE_SELECTING;
             if (axis == AXIS_HORIZONTAL) {
@@ -441,14 +442,18 @@ public final class SwipeSelectionHelper {
         } else {
             state = STATE_MOVING_CURSOR;
             lastSelectionOrigin = -1;
+            // Explicitly collapse any active selection to the directional edge (SwipeSelection Pro).
+            collapsedSelection = collapseSelectionForCursorMove(keyboardView, initialDelta > 0f);
         }
 
-        // Emit 1 immediate step in the drag direction so activation feels responsive.
-        int initialStep = initialDelta > 0f ? 1 : -1;
-        if (axis == AXIS_HORIZONTAL) {
-            dispatchHorizontalSteps(keyboardView, initialStep);
-        } else {
-            dispatchVerticalSteps(keyboardView, initialStep);
+        // Emit 1 immediate step unless we just collapsed an active selection onto its edge.
+        if (!collapsedSelection) {
+            int initialStep = initialDelta > 0f ? 1 : -1;
+            if (axis == AXIS_HORIZONTAL) {
+                dispatchHorizontalSteps(keyboardView, initialStep);
+            } else {
+                dispatchVerticalSteps(keyboardView, initialStep);
+            }
         }
     }
 
@@ -509,6 +514,35 @@ public final class SwipeSelectionHelper {
     /**************************************************************************
      *                 CURSOR & GRANULAR SELECTION DISPATCH                   *
      **************************************************************************/
+
+    private static boolean collapseSelectionForCursorMove(
+            ViewGroup keyboardView,
+            boolean moveToEnd) {
+        InputConnection connection = resolveInputConnection(keyboardView);
+        if (connection == null) {
+            return false;
+        }
+
+        try {
+            ExtractedText extracted = connection.getExtractedText(new ExtractedTextRequest(), 0);
+            if (extracted != null && extracted.selectionStart >= 0 && extracted.selectionEnd >= 0) {
+                if (extracted.selectionStart == extracted.selectionEnd) {
+                    return false;
+                }
+                int targetEdge = moveToEnd
+                        ? Math.max(extracted.selectionStart, extracted.selectionEnd)
+                        : Math.min(extracted.selectionStart, extracted.selectionEnd);
+                if (extracted.text != null) {
+                    targetEdge = Math.max(0, Math.min(extracted.text.length(), targetEdge));
+                }
+                connection.setSelection(targetEdge, targetEdge);
+                return true;
+            }
+        } catch (Throwable ignored) {
+            // Fall through to standard DPAD step.
+        }
+        return false;
+    }
 
     private static void initializeHorizontalSelection(ViewGroup keyboardView, boolean movingRight) {
         useExactSelectionRange = false;
