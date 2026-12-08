@@ -64,7 +64,6 @@ public final class CustomSettingsHelper {
             "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
 
     private static final Long ZERO_LONG = 0L;
-    private static final String SUPPRESS_ALL_APPS_PATTERN = ".*";
 
     /**************************************************************************
      *                          IN-MEMORY CACHE                               *
@@ -82,7 +81,6 @@ public final class CustomSettingsHelper {
     private static volatile String cachedGeminiApiKey = "";
 
     private static volatile Object undoMaxChunkFlag = null;
-    private static volatile Object undoSuppressAppPatternFlag = null;
     private static volatile Object emojiPickerColumnsFlag = null;
 
     private CustomSettingsHelper() {
@@ -194,12 +192,6 @@ public final class CustomSettingsHelper {
         }
     }
 
-    public static void registerUndoSuppressAppPatternFlag(Object flag) {
-        if (flag != null) {
-            undoSuppressAppPatternFlag = flag;
-        }
-    }
-
     public static void registerEmojiPickerColumnsFlag(Object flag) {
         if (flag != null) {
             emojiPickerColumnsFlag = flag;
@@ -210,18 +202,36 @@ public final class CustomSettingsHelper {
         if (flag == null) {
             return null;
         }
-        if (cachedHideUndoSuggestions) {
-            if (flag == undoMaxChunkFlag) {
-                return ZERO_LONG;
-            }
-            if (flag == undoSuppressAppPatternFlag) {
-                return SUPPRESS_ALL_APPS_PATTERN;
-            }
+        boolean isTrackedFlag = (flag == undoMaxChunkFlag || flag == emojiPickerColumnsFlag);
+        if (!isTrackedFlag) {
+            return null;
+        }
+        if (!cacheLoaded) {
+            ensureInitializedFromActivityThread();
+        }
+        if (flag == undoMaxChunkFlag && cachedHideUndoSuggestions) {
+            return ZERO_LONG;
         }
         if (flag == emojiPickerColumnsFlag && cachedEmojiPickerColumns > 0) {
             return Long.valueOf(cachedEmojiPickerColumns);
         }
         return null;
+    }
+
+    private static void ensureInitializedFromActivityThread() {
+        if (cacheLoaded) {
+            return;
+        }
+        try {
+            Class<?> atClass = Class.forName("android.app.ActivityThread");
+            Method currentAppMethod = atClass.getMethod("currentApplication");
+            Object appObj = currentAppMethod.invoke(null);
+            if (appObj instanceof Context) {
+                ensureInitialized((Context) appObj);
+            }
+        } catch (Throwable ignored) {
+            // Fallback: will initialize on onStartInputView.
+        }
     }
 
     private static synchronized String saveAll(
@@ -572,7 +582,7 @@ public final class CustomSettingsHelper {
         undoTextCol.addView(createItemTitle(activity, "Hide Undo/Redo suggestions", primaryText));
         undoTextCol.addView(createHelperText(
                 activity,
-                "Overrides undo_max_chunk (0) and undo_suppress_app_pattern (.*) so Undo/Redo chips never appear.",
+                "Overrides undo_max_chunk to 0 so proactive Undo/Redo chips never appear.",
                 helperText));
         undoRow.addView(undoTextCol);
 
@@ -1309,4 +1319,4 @@ public final class CustomSettingsHelper {
     private static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
-}
+    }
