@@ -39,6 +39,7 @@ private const val CUSTOM_ENTRY_TITLE = "Tweaks"
 private const val CUSTOM_OPEN_ACTION = "com.custom.gboard.OPEN_CUSTOMIZATION"
 
 private const val UNDO_MAX_CHUNK_FLAG_NAME = "undo_max_chunk"
+private const val UNDO_SUPPRESS_APP_PATTERN_FLAG_NAME = "undo_suppress_app_pattern"
 private const val EMOJI_PICKER_COLUMNS_FLAG_NAME = "emoji_picker_columns"
 
 private val GBOARD_SETTINGS_XML_PATHS = listOf(
@@ -54,6 +55,10 @@ private val customSettingsStartInputViewFingerprint = Fingerprint(
 
 private val undoMaxChunkFlagFingerprint = Fingerprint(
     strings = listOf(UNDO_MAX_CHUNK_FLAG_NAME),
+)
+
+private val undoSuppressAppPatternFlagFingerprint = Fingerprint(
+    strings = listOf(UNDO_SUPPRESS_APP_PATTERN_FLAG_NAME),
 )
 
 private val emojiPickerColumnsFlagFingerprint = Fingerprint(
@@ -197,9 +202,10 @@ private fun collectElements(root: Element): List<Element> {
     return result
 }
 
-private fun BytecodePatchContext.registerAndHookLongFlag(
+private fun BytecodePatchContext.registerAndHookFlag(
     fingerprint: Fingerprint,
     flagName: String,
+    valueParamType: String,
     registerHelperMethod: String,
     hookedGetterMethods: MutableSet<String>,
 ) {
@@ -224,7 +230,7 @@ private fun BytecodePatchContext.registerAndHookLongFlag(
             if (ref != null &&
                 ref.parameterTypes.size == 2 &&
                 ref.parameterTypes[0] == "Ljava/lang/String;" &&
-                ref.parameterTypes[1] == "J" &&
+                ref.parameterTypes[1] == valueParamType &&
                 ref.returnType.startsWith("L")
             ) {
                 invokeIndex = i
@@ -325,7 +331,7 @@ private fun BytecodePatchContext.registerAndHookLongFlag(
                         getter.addInstructions(
                             0,
                             """
-                                invoke-static { p0 }, $CUSTOM_SETTINGS_HELPER->getFlagLongOverride(Ljava/lang/Object;)Ljava/lang/Long;
+                                invoke-static { p0 }, $CUSTOM_SETTINGS_HELPER->getFlagOverride(Ljava/lang/Object;)Ljava/lang/Object;
                                 move-result-object v0
                                 if-eqz v0, :original_get
                                 return-object v0
@@ -361,17 +367,26 @@ val customSettingsPatch = bytecodePatch(
             )
         }
 
-        // 2. Register dynamic Flag overrides for undo_max_chunk and emoji_picker_columns.
+        // 2. Register dynamic Flag overrides for undo_max_chunk, undo_suppress_app_pattern, and emoji_picker_columns.
         val hookedGetterMethods = mutableSetOf<String>()
-        registerAndHookLongFlag(
+        registerAndHookFlag(
             fingerprint = undoMaxChunkFlagFingerprint,
             flagName = UNDO_MAX_CHUNK_FLAG_NAME,
+            valueParamType = "J",
             registerHelperMethod = "registerUndoMaxChunkFlag",
             hookedGetterMethods = hookedGetterMethods,
         )
-        registerAndHookLongFlag(
+        registerAndHookFlag(
+            fingerprint = undoSuppressAppPatternFlagFingerprint,
+            flagName = UNDO_SUPPRESS_APP_PATTERN_FLAG_NAME,
+            valueParamType = "Ljava/lang/String;",
+            registerHelperMethod = "registerUndoSuppressAppPatternFlag",
+            hookedGetterMethods = hookedGetterMethods,
+        )
+        registerAndHookFlag(
             fingerprint = emojiPickerColumnsFlagFingerprint,
             flagName = EMOJI_PICKER_COLUMNS_FLAG_NAME,
+            valueParamType = "J",
             registerHelperMethod = "registerEmojiPickerColumnsFlag",
             hookedGetterMethods = hookedGetterMethods,
         )
