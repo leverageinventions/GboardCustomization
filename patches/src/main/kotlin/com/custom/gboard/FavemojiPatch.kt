@@ -12,6 +12,7 @@ import com.android.tools.smali.dexlib2.iface.reference.StringReference
 private const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
 private const val FAVEMOJI_HELPER_CLASS = "Lcom/custom/gboard/extension/FavemojiHelper;"
 private const val EMOJI_SHARES_TABLE = "emoji_shares"
+private const val BASE_VARIANT_COL = "base_variant_emoji"
 
 private val favemojiStartInputViewFingerprint = Fingerprint(
     name = "onStartInputView",
@@ -19,7 +20,7 @@ private val favemojiStartInputViewFingerprint = Fingerprint(
     parameters = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
 )
 
-// Targeted fingerprints for actual emoji_shares write methods (avoiding CREATE TABLE / SELECT matches).
+// Targeted fingerprints covering SQL, ContentValues, and lambda-based writers to emoji_shares.
 private val emojiSharesInsertFingerprint = Fingerprint(
     strings = listOf(EMOJI_SHARES_TABLE, "INSERT"),
 )
@@ -28,8 +29,12 @@ private val emojiSharesUpdateFingerprint = Fingerprint(
     strings = listOf(EMOJI_SHARES_TABLE, "UPDATE"),
 )
 
-private val emojiSharesContentValuesFingerprint = Fingerprint(
-    strings = listOf(EMOJI_SHARES_TABLE, "last_event_millis", "shares"),
+private val emojiSharesBaseVariantWriteFingerprint = Fingerprint(
+    strings = listOf(BASE_VARIANT_COL, "last_event_millis"),
+)
+
+private val emojiSharesBaseVariantTableFingerprint = Fingerprint(
+    strings = listOf(EMOJI_SHARES_TABLE, BASE_VARIANT_COL),
 )
 
 private val emojiSharesGenericFingerprint = Fingerprint(
@@ -60,7 +65,8 @@ val favemojiPatch = bytecodePatch(
         val writeFingerprints = listOf(
             emojiSharesInsertFingerprint,
             emojiSharesUpdateFingerprint,
-            emojiSharesContentValuesFingerprint,
+            emojiSharesBaseVariantWriteFingerprint,
+            emojiSharesBaseVariantTableFingerprint,
             emojiSharesGenericFingerprint,
         )
         for (fp in writeFingerprints) {
@@ -82,8 +88,9 @@ val favemojiPatch = bytecodePatch(
                 }
                 val impl = method.implementation ?: continue
 
-                var referencesTable = false
-                var isSchemaOrReadOnly = false
+                var referencesEmojiShares = false
+                var isSchemaMutation = false
+                var hasReadQuery = false
                 var isWriteOperation = false
 
                 for (instruction in impl.instructions) {
@@ -91,15 +98,19 @@ val favemojiPatch = bytecodePatch(
                     when (ref) {
                         is StringReference -> {
                             val str = ref.string
-                            if (str.contains(EMOJI_SHARES_TABLE, ignoreCase = true)) {
-                                referencesTable = true
+                            if (str.contains(EMOJI_SHARES_TABLE, ignoreCase = true) ||
+                                str.equals(BASE_VARIANT_COL, ignoreCase = true)
+                            ) {
+                                referencesEmojiShares = true
                             }
                             if (str.contains("CREATE TABLE", ignoreCase = true) ||
                                 str.contains("DROP TABLE", ignoreCase = true) ||
-                                str.contains("ALTER TABLE", ignoreCase = true) ||
-                                str.contains("SELECT ", ignoreCase = true)
+                                str.contains("ALTER TABLE", ignoreCase = true)
                             ) {
-                                isSchemaOrReadOnly = true
+                                isSchemaMutation = true
+                            }
+                            if (str.contains("SELECT ", ignoreCase = true)) {
+                                hasReadQuery = true
                             }
                             if (str.contains("INSERT", ignoreCase = true) ||
                                 str.contains("UPDATE ", ignoreCase = true) ||
@@ -112,6 +123,9 @@ val favemojiPatch = bytecodePatch(
                         }
                         is MethodReference -> {
                             val methodName = ref.name
+                            if (methodName == "query" || methodName == "rawQuery") {
+                                hasReadQuery = true
+                            }
                             if (methodName == "insert" ||
                                 methodName == "insertOrThrow" ||
                                 methodName == "insertWithOnConflict" ||
@@ -130,7 +144,7 @@ val favemojiPatch = bytecodePatch(
                     }
                 }
 
-                if (!referencesTable || !isWriteOperation || isSchemaOrReadOnly) {
+                if (!referencesEmojiShares || !isWriteOperation || isSchemaMutation) {
                     continue
                 }
 
@@ -187,6 +201,20 @@ val favemojiPatch = bytecodePatch(
                         )
                     }
                     "Ljava/lang/Void;" -> if (localRegs >= 1) {
+                        method.addInstructions(
+                            0,
+                            """
+                                invoke-static {}, $FAVEMOJI_HELPER_CLASS->shouldBlockEmojiHistoryWrites()Z
+                                move-result v0
+                                if-eqz v0, :original_write
+                                const/4 v0, 0x0
+                                return-object v0
+                                :original_write
+                            """.trimIndent(),
+                        )
+                    }
+                    // Handle erased Callable<Void> / Function<SQLiteDatabase, Void> write transaction lambdas safely.
+                    "Ljava/lang/Object;" -> if (!hasReadQuery && localRegs >= 1) {
                         method.addInstructions(
                             0,
                             """
