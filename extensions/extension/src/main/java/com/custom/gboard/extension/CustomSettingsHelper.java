@@ -1,6 +1,7 @@
 package com.custom.gboard.extension;
 
 import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -14,6 +15,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -49,6 +51,7 @@ public final class CustomSettingsHelper {
 
     private static final String PREFS_NAME = "gboard_customization_prefs";
     private static final String KEY_SNIPPET_PREFIX = "digit_snippet_";
+    private static final String KEY_HIDE_UNDO_SUGGESTIONS = "hide_undo_suggestions";
     private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
 
     private static final long RESTART_ICON_ROTATION_MS = 700L;
@@ -56,6 +59,8 @@ public final class CustomSettingsHelper {
 
     private static final String RESTART_GUARD_CLASS =
             "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
+
+    private static final Long ZERO_LONG = 0L;
 
     /**************************************************************************
      *                          IN-MEMORY CACHE                               *
@@ -65,7 +70,10 @@ public final class CustomSettingsHelper {
     private static volatile boolean cacheLoaded = false;
 
     private static final String[] cachedSnippets = new String[10];
+    private static volatile boolean cachedHideUndoSuggestions = false;
     private static volatile String cachedGeminiApiKey = "";
+
+    private static volatile Object undoMaxChunkFlag = null;
 
     private CustomSettingsHelper() {
     }
@@ -105,6 +113,7 @@ public final class CustomSettingsHelper {
             String value = prefs.getString(KEY_SNIPPET_PREFIX + i, "");
             cachedSnippets[i] = value != null ? value : "";
         }
+        cachedHideUndoSuggestions = prefs.getBoolean(KEY_HIDE_UNDO_SUGGESTIONS, false);
         String apiKey = prefs.getString(KEY_GEMINI_API_KEY, "");
         cachedGeminiApiKey = apiKey != null ? apiKey : "";
         cacheLoaded = true;
@@ -121,6 +130,13 @@ public final class CustomSettingsHelper {
         return value != null ? value : "";
     }
 
+    public static boolean isHideUndoSuggestionsEnabled() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedHideUndoSuggestions;
+    }
+
     public static String getGeminiApiKey() {
         if (!cacheLoaded && appContext != null) {
             reloadCache(appContext);
@@ -128,7 +144,24 @@ public final class CustomSettingsHelper {
         return cachedGeminiApiKey != null ? cachedGeminiApiKey : "";
     }
 
-    private static synchronized void saveAll(Context context, String[] snippets, String apiKey) {
+    public static void registerUndoMaxChunkFlag(Object flag) {
+        if (flag != null) {
+            undoMaxChunkFlag = flag;
+        }
+    }
+
+    public static Long getUndoMaxChunkOverride(Object flag) {
+        if (flag != null && flag == undoMaxChunkFlag && cachedHideUndoSuggestions) {
+            return ZERO_LONG;
+        }
+        return null;
+    }
+
+    private static synchronized void saveAll(
+            Context context,
+            String[] snippets,
+            boolean hideUndoSuggestions,
+            String apiKey) {
         if (context == null) {
             return;
         }
@@ -147,6 +180,9 @@ public final class CustomSettingsHelper {
             cachedSnippets[i] = value;
             editor.putString(KEY_SNIPPET_PREFIX + i, value);
         }
+        cachedHideUndoSuggestions = hideUndoSuggestions;
+        editor.putBoolean(KEY_HIDE_UNDO_SUGGESTIONS, hideUndoSuggestions);
+
         String safeKey = apiKey != null ? apiKey.trim() : "";
         cachedGeminiApiKey = safeKey;
         editor.putString(KEY_GEMINI_API_KEY, safeKey);
@@ -173,13 +209,14 @@ public final class CustomSettingsHelper {
         int pageBg = dark ? 0xFF131316 : 0xFFEEEDF4;
         int cardBg = dark ? 0xFF1E1F24 : 0xFFFFFFFF;
         int primaryText = dark ? 0xFFE4E2E9 : 0xFF1B1B1F;
-        int sectionTitleColor = dark ? 0xFFB8C7F8 : 0xFF415386;
+        int sectionSubtitleColor = dark ? 0xFFB8C7F8 : 0xFF415386;
         int helperText = dark ? 0xFFA2A3AE : 0xFF46464F;
         int accentColor = dark ? 0xFFB8C7F8 : 0xFF415386;
         int primaryButtonText = dark ? 0xFF14234A : 0xFFFFFFFF;
         int tonalButtonBg = dark ? 0xFF2D3448 : 0xFFDCE3FC;
         int tonalButtonText = dark ? 0xFFDCE3FC : 0xFF1B2B52;
         int inputBg = dark ? 0xFF282930 : 0xFFEEEDF4;
+        int dividerColor = dark ? 0xFF2D2F36 : 0xFFEEEDF4;
         int rippleColor = dark ? 0x33FFFFFF : 0x1F000000;
 
         applySystemBarStyle(activity, pageBg, dark);
@@ -234,7 +271,7 @@ public final class CustomSettingsHelper {
 
         // --- Large Gboard-Style Page Header ---
         TextView pageTitle = new TextView(activity);
-        pageTitle.setText("Customization");
+        pageTitle.setText("Tweaks");
         pageTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
         pageTitle.setTypeface(Typeface.DEFAULT);
         pageTitle.setTextColor(primaryText);
@@ -243,13 +280,17 @@ public final class CustomSettingsHelper {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         pageTitleParams.leftMargin = dp(activity, 4);
         pageTitleParams.topMargin = dp(activity, 8);
-        pageTitleParams.bottomMargin = dp(activity, 20);
+        pageTitleParams.bottomMargin = dp(activity, 16);
         pageTitle.setLayoutParams(pageTitleParams);
         content.addView(pageTitle);
 
-        // --- Card 1: Number Key Snippets (0-9) ---
+        // =====================================================================
+        // Section 1: KeyShortcut Settings
+        // =====================================================================
+        content.addView(createExternalSectionSubtitle(activity, "KeyShortcut Settings", sectionSubtitleColor, false));
+
         LinearLayout snippetsCard = createSectionCard(activity, cardBg);
-        snippetsCard.addView(createSectionHeader(activity, "Number Key Snippets (0-9)", sectionTitleColor));
+        snippetsCard.addView(createItemTitle(activity, "Number Key Snippets (0-9)", primaryText));
         snippetsCard.addView(createHelperText(
                 activity,
                 "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload after saving.",
@@ -270,7 +311,7 @@ public final class CustomSettingsHelper {
             badge.setText(String.valueOf(i));
             badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
             badge.setTypeface(Typeface.DEFAULT_BOLD);
-            badge.setTextColor(sectionTitleColor);
+            badge.setTextColor(sectionSubtitleColor);
             badge.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
                     dp(activity, 28),
@@ -297,10 +338,60 @@ public final class CustomSettingsHelper {
         }
         content.addView(snippetsCard);
 
-        // --- Card 2: Gemini API Key ---
-        LinearLayout apiCard = createSectionCard(activity, cardBg);
-        apiCard.addView(createSectionHeader(activity, "Gemini API Key", sectionTitleColor));
-        apiCard.addView(createHelperText(
+        // =====================================================================
+        // Section 2: Advanced Settings (Undo/Redo Switch + Gemini API Key)
+        // =====================================================================
+        content.addView(createExternalSectionSubtitle(activity, "Advanced Settings", sectionSubtitleColor, true));
+
+        LinearLayout advancedCard = createSectionCard(activity, cardBg);
+
+        // --- Item 2.1: Hide Undo/Redo suggestions toggle ---
+        LinearLayout undoRow = new LinearLayout(activity);
+        undoRow.setOrientation(LinearLayout.HORIZONTAL);
+        undoRow.setGravity(Gravity.CENTER_VERTICAL);
+        undoRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout undoTextCol = new LinearLayout(activity);
+        undoTextCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams undoTextParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        undoTextParams.rightMargin = dp(activity, 14);
+        undoTextCol.setLayoutParams(undoTextParams);
+        undoTextCol.addView(createItemTitle(activity, "Hide Undo/Redo suggestions", primaryText));
+        undoTextCol.addView(createHelperText(
+                activity,
+                "Overrides undo_max_chunk to 0 so proactive Undo/Redo chips stay hidden.",
+                helperText));
+        undoRow.addView(undoTextCol);
+
+        final Material3SwitchView undoSwitch = new Material3SwitchView(activity, dark, accentColor);
+        undoSwitch.setChecked(isHideUndoSuggestionsEnabled(), false);
+        undoRow.addView(undoSwitch);
+
+        undoRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                undoSwitch.toggle();
+            }
+        });
+        advancedCard.addView(undoRow);
+
+        // Subtle divider between Undo/Redo switch and Gemini API Key inside the same card.
+        View innerDivider = new View(activity);
+        innerDivider.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(activity, 1));
+        dividerParams.topMargin = dp(activity, 16);
+        dividerParams.bottomMargin = dp(activity, 16);
+        innerDivider.setLayoutParams(dividerParams);
+        advancedCard.addView(innerDivider);
+
+        // --- Item 2.2: Gemini API Key ---
+        advancedCard.addView(createItemTitle(activity, "Gemini API Key", primaryText));
+        advancedCard.addView(createHelperText(
                 activity,
                 "Stored privately on this device only.",
                 helperText));
@@ -353,12 +444,15 @@ public final class CustomSettingsHelper {
             }
         });
         apiRow.addView(toggleButton);
-        apiCard.addView(apiRow);
-        content.addView(apiCard);
+        advancedCard.addView(apiRow);
+        content.addView(advancedCard);
 
-        // --- Card 3: Save & Quick Backup ---
-        LinearLayout actionsCard = createSectionCard(activity, cardBg);
-        actionsCard.addView(createSectionHeader(activity, "Save & Backup", sectionTitleColor));
+        // =====================================================================
+        // Section 3: Backup (Save + Export/Import JSON)
+        // =====================================================================
+        content.addView(createExternalSectionSubtitle(activity, "Backup", sectionSubtitleColor, true));
+
+        LinearLayout backupCard = createSectionCard(activity, cardBg);
 
         Button saveButton = createPillButton(
                 activity,
@@ -366,11 +460,9 @@ public final class CustomSettingsHelper {
                 accentColor,
                 primaryButtonText,
                 rippleColor);
-        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(
+        saveButton.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        saveParams.topMargin = dp(activity, 14);
-        saveButton.setLayoutParams(saveParams);
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         saveButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -378,14 +470,14 @@ public final class CustomSettingsHelper {
                 for (int i = 0; i < 10; i++) {
                     updated[i] = snippetInputs[i].getText().toString();
                 }
-                saveAll(activity, updated, apiKeyInput.getText().toString());
+                saveAll(activity, updated, undoSwitch.isChecked(), apiKeyInput.getText().toString());
                 Toast.makeText(
                         activity,
                         "Saved. Tap Reload (top-right) to apply.",
                         Toast.LENGTH_SHORT).show();
             }
         });
-        actionsCard.addView(saveButton);
+        backupCard.addView(saveButton);
 
         LinearLayout backupRow = new LinearLayout(activity);
         backupRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -402,7 +494,7 @@ public final class CustomSettingsHelper {
         exportButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                exportConfigToClipboard(activity, snippetInputs, apiKeyInput);
+                exportConfigToClipboard(activity, snippetInputs, undoSwitch, apiKeyInput);
             }
         });
         backupRow.addView(exportButton);
@@ -416,12 +508,12 @@ public final class CustomSettingsHelper {
         importButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                importConfigFromClipboard(activity, snippetInputs, apiKeyInput);
+                importConfigFromClipboard(activity, snippetInputs, undoSwitch, apiKeyInput);
             }
         });
         backupRow.addView(importButton);
-        actionsCard.addView(backupRow);
-        content.addView(actionsCard);
+        backupCard.addView(backupRow);
+        content.addView(backupCard);
 
         // Handle status bar & navigation bar insets cleanly.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
@@ -466,6 +558,128 @@ public final class CustomSettingsHelper {
             }
         } catch (Throwable ignored) {
             // System bar tinting is best-effort.
+        }
+    }
+
+    /**************************************************************************
+     *               MATERIAL 3 TOGGLE SWITCH (GBOARD STYLE)                  *
+     **************************************************************************/
+
+    private static final class Material3SwitchView extends View {
+        private final Paint trackFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint trackStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF trackRect = new RectF();
+
+        private final int trackOnColor;
+        private final int trackOffColor;
+        private final int trackOffStrokeColor;
+        private final int thumbOnColor;
+        private final int thumbOffColor;
+
+        private boolean checked = false;
+        private float progress = 0f;
+        private ValueAnimator animator;
+
+        Material3SwitchView(Context context, boolean dark, int accentColor) {
+            super(context);
+            this.trackOnColor = accentColor;
+            this.trackOffColor = dark ? 0xFF2D2F36 : 0xFFE6E5EE;
+            this.trackOffStrokeColor = dark ? 0xFF8E9099 : 0xFF767680;
+            this.thumbOnColor = dark ? 0xFF14234A : 0xFFFFFFFF;
+            this.thumbOffColor = dark ? 0xFF8E9099 : 0xFF767680;
+
+            trackFillPaint.setStyle(Paint.Style.FILL);
+            trackStrokePaint.setStyle(Paint.Style.STROKE);
+            thumbPaint.setStyle(Paint.Style.FILL);
+
+            int widthPx = dp(context, 52);
+            int heightPx = dp(context, 32);
+            setLayoutParams(new LinearLayout.LayoutParams(widthPx, heightPx));
+        }
+
+        boolean isChecked() {
+            return checked;
+        }
+
+        void toggle() {
+            setChecked(!checked, true);
+        }
+
+        void setChecked(boolean value, boolean animate) {
+            if (checked == value && !animate) {
+                progress = value ? 1f : 0f;
+                invalidate();
+                return;
+            }
+            checked = value;
+            if (animator != null) {
+                animator.cancel();
+            }
+            float target = checked ? 1f : 0f;
+            if (!animate) {
+                progress = target;
+                invalidate();
+                return;
+            }
+            animator = ValueAnimator.ofFloat(progress, target);
+            animator.setDuration(180L);
+            animator.setInterpolator(new AccelerateDecelerateInterpolator());
+            animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override
+                public void onAnimationUpdate(ValueAnimator animation) {
+                    progress = (Float) animation.getAnimatedValue();
+                    invalidate();
+                }
+            });
+            animator.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float density = getResources().getDisplayMetrics().density;
+            float strokeWidth = density * 2f;
+            float halfStroke = strokeWidth / 2f;
+            float cornerRadius = h / 2f;
+
+            // Track fill
+            trackRect.set(halfStroke, halfStroke, w - halfStroke, h - halfStroke);
+            trackFillPaint.setColor(blendColors(trackOffColor, trackOnColor, progress));
+            canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, trackFillPaint);
+
+            // Track outline fades out smoothly when ON
+            int strokeAlpha = Math.round(255f * (1f - progress));
+            if (strokeAlpha > 0) {
+                trackStrokePaint.setColor(trackOffStrokeColor);
+                trackStrokePaint.setAlpha(strokeAlpha);
+                trackStrokePaint.setStrokeWidth(strokeWidth);
+                canvas.drawRoundRect(trackRect, cornerRadius, cornerRadius, trackStrokePaint);
+            }
+
+            // Thumb grows from 16dp (OFF) to 24dp (ON)
+            float thumbRadiusOff = density * 8f;
+            float thumbRadiusOn = density * 12f;
+            float thumbRadius = thumbRadiusOff + (thumbRadiusOn - thumbRadiusOff) * progress;
+
+            float startCx = h / 2f;
+            float endCx = w - (h / 2f);
+            float cx = startCx + (endCx - startCx) * progress;
+            float cy = h / 2f;
+
+            thumbPaint.setColor(blendColors(thumbOffColor, thumbOnColor, progress));
+            canvas.drawCircle(cx, cy, thumbRadius, thumbPaint);
+        }
+
+        private static int blendColors(int fromColor, int toColor, float ratio) {
+            float inv = 1f - ratio;
+            int a = Math.round(Color.alpha(fromColor) * inv + Color.alpha(toColor) * ratio);
+            int r = Math.round(Color.red(fromColor) * inv + Color.red(toColor) * ratio);
+            int g = Math.round(Color.green(fromColor) * inv + Color.green(toColor) * ratio);
+            int b = Math.round(Color.blue(fromColor) * inv + Color.blue(toColor) * ratio);
+            return Color.argb(a, r, g, b);
         }
     }
 
@@ -631,6 +845,7 @@ public final class CustomSettingsHelper {
     private static void exportConfigToClipboard(
             Context context,
             EditText[] snippetInputs,
+            Material3SwitchView undoSwitch,
             EditText apiKeyInput) {
         try {
             JSONObject root = new JSONObject();
@@ -642,13 +857,14 @@ public final class CustomSettingsHelper {
                 }
             }
             root.put("snippets", snippetsObj);
+            root.put("hideUndoSuggestions", undoSwitch.isChecked());
             root.put("geminiApiKey", apiKeyInput.getText().toString().trim());
 
             ClipboardManager cm =
                     (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
             if (cm != null) {
                 cm.setPrimaryClip(ClipData.newPlainText(
-                        "Gboard Customization Backup", root.toString(2)));
+                        "GboardTweaks Backup", root.toString(2)));
                 Toast.makeText(context, "Backup JSON copied to clipboard.", Toast.LENGTH_SHORT).show();
             }
         } catch (Throwable ignored) {
@@ -659,6 +875,7 @@ public final class CustomSettingsHelper {
     private static void importConfigFromClipboard(
             Context context,
             EditText[] snippetInputs,
+            Material3SwitchView undoSwitch,
             EditText apiKeyInput) {
         try {
             ClipboardManager cm =
@@ -685,6 +902,9 @@ public final class CustomSettingsHelper {
                     snippetInputs[i].setText(snippetsObj.optString(String.valueOf(i), ""));
                 }
             }
+            if (root.has("hideUndoSuggestions")) {
+                undoSwitch.setChecked(root.optBoolean("hideUndoSuggestions", false), true);
+            }
             if (root.has("geminiApiKey")) {
                 apiKeyInput.setText(root.optString("geminiApiKey", ""));
             }
@@ -697,6 +917,26 @@ public final class CustomSettingsHelper {
     /**************************************************************************
      *                              UI HELPERS                                *
      **************************************************************************/
+
+    private static TextView createExternalSectionSubtitle(
+            Context context,
+            String text,
+            int color,
+            boolean addTopSpace) {
+        TextView view = new TextView(context);
+        view.setText(text);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTextColor(color);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.leftMargin = dp(context, 4);
+        params.topMargin = addTopSpace ? dp(context, 10) : dp(context, 2);
+        params.bottomMargin = dp(context, 10);
+        view.setLayoutParams(params);
+        return view;
+    }
 
     private static LinearLayout createSectionCard(Context context, int bgColor) {
         LinearLayout card = new LinearLayout(context);
@@ -717,11 +957,11 @@ public final class CustomSettingsHelper {
         return card;
     }
 
-    private static TextView createSectionHeader(Context context, String text, int color) {
+    private static TextView createItemTitle(Context context, String text, int color) {
         TextView view = new TextView(context);
         view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        view.setTypeface(Typeface.DEFAULT);
         view.setTextColor(color);
         return view;
     }
@@ -729,12 +969,12 @@ public final class CustomSettingsHelper {
     private static TextView createHelperText(Context context, String text, int color) {
         TextView view = new TextView(context);
         view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         view.setTextColor(color);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(context, 4);
+        params.topMargin = dp(context, 3);
         view.setLayoutParams(params);
         return view;
     }
