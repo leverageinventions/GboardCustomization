@@ -52,6 +52,7 @@ public final class CustomSettingsHelper {
     private static final String PREFS_NAME = "gboard_customization_prefs";
     private static final String KEY_SNIPPET_PREFIX = "digit_snippet_";
     private static final String KEY_FAVEMOJI_ENABLED = "favemoji_enabled";
+    private static final String KEY_EMOJI_PICKER_COLUMNS = "emoji_picker_columns";
     private static final String KEY_FAVEMOJI_LIST = "favemoji_list";
     private static final String KEY_HIDE_UNDO_SUGGESTIONS = "hide_undo_suggestions";
     private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
@@ -73,12 +74,14 @@ public final class CustomSettingsHelper {
 
     private static final String[] cachedSnippets = new String[10];
     private static volatile boolean cachedFavemojiEnabled = false;
+    private static volatile int cachedEmojiPickerColumns = 0;
     private static volatile String cachedFavemojiList = "";
     private static volatile boolean cachedFavemojiActive = false;
     private static volatile boolean cachedHideUndoSuggestions = false;
     private static volatile String cachedGeminiApiKey = "";
 
     private static volatile Object undoMaxChunkFlag = null;
+    private static volatile Object emojiPickerColumnsFlag = null;
 
     private CustomSettingsHelper() {
     }
@@ -119,6 +122,7 @@ public final class CustomSettingsHelper {
             cachedSnippets[i] = value != null ? value : "";
         }
         cachedFavemojiEnabled = prefs.getBoolean(KEY_FAVEMOJI_ENABLED, false);
+        cachedEmojiPickerColumns = prefs.getInt(KEY_EMOJI_PICKER_COLUMNS, 0);
         String favList = prefs.getString(KEY_FAVEMOJI_LIST, "");
         cachedFavemojiList = favList != null ? favList : "";
         cachedFavemojiActive = cachedFavemojiEnabled && !cachedFavemojiList.trim().isEmpty();
@@ -145,6 +149,13 @@ public final class CustomSettingsHelper {
             reloadCache(appContext);
         }
         return cachedFavemojiEnabled;
+    }
+
+    public static int getEmojiPickerColumns() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedEmojiPickerColumns;
     }
 
     public static String getFavemojiList() {
@@ -181,9 +192,21 @@ public final class CustomSettingsHelper {
         }
     }
 
-    public static Long getUndoMaxChunkOverride(Object flag) {
-        if (flag != null && flag == undoMaxChunkFlag && cachedHideUndoSuggestions) {
+    public static void registerEmojiPickerColumnsFlag(Object flag) {
+        if (flag != null) {
+            emojiPickerColumnsFlag = flag;
+        }
+    }
+
+    public static Long getFlagLongOverride(Object flag) {
+        if (flag == null) {
+            return null;
+        }
+        if (flag == undoMaxChunkFlag && cachedHideUndoSuggestions) {
             return ZERO_LONG;
+        }
+        if (flag == emojiPickerColumnsFlag && cachedEmojiPickerColumns > 0) {
+            return Long.valueOf(cachedEmojiPickerColumns);
         }
         return null;
     }
@@ -192,6 +215,7 @@ public final class CustomSettingsHelper {
             Context context,
             String[] snippets,
             boolean favemojiEnabled,
+            int emojiPickerColumns,
             String favemojiList,
             boolean hideUndoSuggestions,
             String apiKey) {
@@ -214,11 +238,14 @@ public final class CustomSettingsHelper {
             editor.putString(KEY_SNIPPET_PREFIX + i, value);
         }
 
+        int safeCols = emojiPickerColumns > 0 ? emojiPickerColumns : 0;
         String safeFavemojis = favemojiList != null ? favemojiList : "";
         cachedFavemojiEnabled = favemojiEnabled;
+        cachedEmojiPickerColumns = safeCols;
         cachedFavemojiList = safeFavemojis;
         cachedFavemojiActive = favemojiEnabled && !safeFavemojis.trim().isEmpty();
         editor.putBoolean(KEY_FAVEMOJI_ENABLED, favemojiEnabled);
+        editor.putInt(KEY_EMOJI_PICKER_COLUMNS, safeCols);
         editor.putString(KEY_FAVEMOJI_LIST, safeFavemojis);
 
         cachedHideUndoSuggestions = hideUndoSuggestions;
@@ -232,6 +259,22 @@ public final class CustomSettingsHelper {
 
         if (cachedFavemojiActive) {
             FavemojiHelper.syncFavoritesToDatabase(app, true, safeFavemojis);
+        }
+    }
+
+    private static int parsePositiveInt(String raw) {
+        if (raw == null) {
+            return 0;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return 0;
+        }
+        try {
+            int parsed = Integer.parseInt(trimmed);
+            return parsed > 0 ? parsed : 0;
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 
@@ -384,7 +427,7 @@ public final class CustomSettingsHelper {
         content.addView(snippetsCard);
 
         // =====================================================================
-        // Section 2: Favemoji Settings (Enabled Toggle + Favorite Emojis)
+        // Section 2: Favemoji Settings (Enabled + Emoji Columns + Favorite Emojis)
         // =====================================================================
         content.addView(createExternalSectionSubtitle(activity, "Favemoji Settings", sectionSubtitleColor, true));
 
@@ -423,10 +466,49 @@ public final class CustomSettingsHelper {
         });
         favemojiCard.addView(favEnabledRow);
 
-        // Subtle divider between Enabled toggle and Favorite Emojis input.
         favemojiCard.addView(createInnerDivider(activity, dividerColor));
 
-        // --- Item 2.2: Favorite Emojis list ---
+        // --- Item 2.2: Emoji Columns (emoji_picker_columns override) ---
+        LinearLayout colsRow = new LinearLayout(activity);
+        colsRow.setOrientation(LinearLayout.HORIZONTAL);
+        colsRow.setGravity(Gravity.CENTER_VERTICAL);
+        colsRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout colsTextCol = new LinearLayout(activity);
+        colsTextCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams colsTextParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        colsTextParams.rightMargin = dp(activity, 14);
+        colsTextCol.setLayoutParams(colsTextParams);
+        colsTextCol.addView(createItemTitle(activity, "Emoji Columns", primaryText));
+        colsTextCol.addView(createHelperText(
+                activity,
+                "Overrides emoji_picker_columns (e.g. 9 = 36, 10 = 40 emojis). Leave blank for default.",
+                helperText));
+        colsRow.addView(colsTextCol);
+
+        int savedCols = getEmojiPickerColumns();
+        final EditText emojiColumnsInput = createStyledInput(
+                activity,
+                savedCols > 0 ? String.valueOf(savedCols) : "",
+                "Default",
+                InputType.TYPE_CLASS_NUMBER,
+                primaryText,
+                helperText,
+                inputBg);
+        emojiColumnsInput.setSingleLine(true);
+        emojiColumnsInput.setGravity(Gravity.CENTER);
+        emojiColumnsInput.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(activity, 84),
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        colsRow.addView(emojiColumnsInput);
+        favemojiCard.addView(colsRow);
+
+        favemojiCard.addView(createInnerDivider(activity, dividerColor));
+
+        // --- Item 2.3: Favorite Emojis list (calibrated to N columns x 4 rows) ---
         favemojiCard.addView(createItemTitle(activity, "Favorite Emojis", primaryText));
         favemojiCard.addView(createHelperText(
                 activity,
@@ -436,17 +518,46 @@ public final class CustomSettingsHelper {
         final EditText favemojiInput = createStyledInput(
                 activity,
                 getFavemojiList(),
-                "😂❤️🔥👍🙏",
+                "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
                 primaryText,
                 helperText,
                 inputBg);
-        favemojiInput.setMaxLines(4);
+        favemojiInput.setMinLines(4);
+        favemojiInput.setMaxLines(6);
+        favemojiInput.setGravity(Gravity.TOP | Gravity.START);
+        favemojiInput.setLineSpacing(0f, 1.25f);
+        favemojiInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
         LinearLayout.LayoutParams favInputParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         favInputParams.topMargin = dp(activity, 12);
         favemojiInput.setLayoutParams(favInputParams);
+        // Auto-calibrate emoji size to match the configured column count (default 9 per row x 4 rows).
+        final int targetColumns = savedCols > 0 ? savedCols : 9;
+        favemojiInput.post(new Runnable() {
+            @Override
+            public void run() {
+                int usableWidth = favemojiInput.getWidth()
+                        - favemojiInput.getPaddingLeft()
+                        - favemojiInput.getPaddingRight();
+                if (usableWidth <= 0) {
+                    return;
+                }
+                float currentPx = favemojiInput.getTextSize();
+                float sampleWidth = favemojiInput.getPaint().measureText("\uD83D\uDE00");
+                if (sampleWidth > 0f) {
+                    float targetEmojiWidth = usableWidth / (targetColumns + 0.25f);
+                    float scaledPx = currentPx * (targetEmojiWidth / sampleWidth);
+                    float minPx = TypedValue.applyDimension(
+                            TypedValue.COMPLEX_UNIT_SP, 16f, activity.getResources().getDisplayMetrics());
+                    float maxPx = TypedValue.applyDimension(
+                            TypedValue.COMPLEX_UNIT_SP, 30f, activity.getResources().getDisplayMetrics());
+                    float clampedPx = Math.max(minPx, Math.min(maxPx, scaledPx));
+                    favemojiInput.setTextSize(TypedValue.COMPLEX_UNIT_PX, clampedPx);
+                }
+            }
+        });
         favemojiCard.addView(favemojiInput);
 
         content.addView(favemojiCard);
@@ -579,6 +690,7 @@ public final class CustomSettingsHelper {
                         activity,
                         updated,
                         favemojiSwitch.isChecked(),
+                        parsePositiveInt(emojiColumnsInput.getText().toString()),
                         favemojiInput.getText().toString(),
                         undoSwitch.isChecked(),
                         apiKeyInput.getText().toString());
@@ -609,6 +721,7 @@ public final class CustomSettingsHelper {
                         activity,
                         snippetInputs,
                         favemojiSwitch,
+                        emojiColumnsInput,
                         favemojiInput,
                         undoSwitch,
                         apiKeyInput);
@@ -629,6 +742,7 @@ public final class CustomSettingsHelper {
                         activity,
                         snippetInputs,
                         favemojiSwitch,
+                        emojiColumnsInput,
                         favemojiInput,
                         undoSwitch,
                         apiKeyInput);
@@ -969,6 +1083,7 @@ public final class CustomSettingsHelper {
             Context context,
             EditText[] snippetInputs,
             Material3SwitchView favemojiSwitch,
+            EditText emojiColumnsInput,
             EditText favemojiInput,
             Material3SwitchView undoSwitch,
             EditText apiKeyInput) {
@@ -983,6 +1098,7 @@ public final class CustomSettingsHelper {
             }
             root.put("snippets", snippetsObj);
             root.put("favemojiEnabled", favemojiSwitch.isChecked());
+            root.put("emojiPickerColumns", parsePositiveInt(emojiColumnsInput.getText().toString()));
             root.put("favemojiList", favemojiInput.getText().toString());
             root.put("hideUndoSuggestions", undoSwitch.isChecked());
             root.put("geminiApiKey", apiKeyInput.getText().toString().trim());
@@ -1003,6 +1119,7 @@ public final class CustomSettingsHelper {
             Context context,
             EditText[] snippetInputs,
             Material3SwitchView favemojiSwitch,
+            EditText emojiColumnsInput,
             EditText favemojiInput,
             Material3SwitchView undoSwitch,
             EditText apiKeyInput) {
@@ -1033,6 +1150,10 @@ public final class CustomSettingsHelper {
             }
             if (root.has("favemojiEnabled")) {
                 favemojiSwitch.setChecked(root.optBoolean("favemojiEnabled", false), true);
+            }
+            if (root.has("emojiPickerColumns")) {
+                int cols = root.optInt("emojiPickerColumns", 0);
+                emojiColumnsInput.setText(cols > 0 ? String.valueOf(cols) : "");
             }
             if (root.has("favemojiList")) {
                 favemojiInput.setText(root.optString("favemojiList", ""));
