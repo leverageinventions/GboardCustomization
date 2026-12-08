@@ -116,6 +116,9 @@ public final class SwipeSelectionHelper {
     private static int selectionFocus = 0;
     private static int selectionTextLength = 0;
 
+    // Remembers where a SwipeSelection selection started so Spacebar hold acts as Cancel.
+    private static int lastSelectionOrigin = -1;
+
     private SwipeSelectionHelper() {
     }
 
@@ -127,6 +130,7 @@ public final class SwipeSelectionHelper {
         if (service != null) {
             activeServiceRef = new WeakReference<>(service);
         }
+        lastSelectionOrigin = -1;
         resetState();
     }
 
@@ -380,10 +384,13 @@ public final class SwipeSelectionHelper {
                     boolean stayedInsideEnter = endedKeyType != KEY_ENTER
                             || (absDx < horizontalDeadZonePx && absDy < verticalDeadZonePx);
                     if (isQuickTap && stayedInsideEnter) {
+                        if (endedKeyType != KEY_SHIFT) {
+                            lastSelectionOrigin = -1;
+                        }
                         replayToView(keyboardView, pendingDown);
                         replayToView(keyboardView, event);
                     } else if (endedKeyType == KEY_SPACEBAR && !isQuickTap) {
-                        // Long-held Spacebar released without swiping: deselect active text cleanly.
+                        // Long-held Spacebar released without swiping: cancel selection to origin.
                         clearSelectionIfActive(keyboardView);
                     }
                 }
@@ -393,6 +400,10 @@ public final class SwipeSelectionHelper {
             return true;
         }
 
+        // Normal unbuffered tap (Letter or Delete) invalidates any tracked selection origin.
+        if (endedKeyType == KEY_CURSOR || endedKeyType == KEY_DELETE) {
+            lastSelectionOrigin = -1;
+        }
         return false;
     }
 
@@ -422,13 +433,14 @@ public final class SwipeSelectionHelper {
                 // Original SwipeSelection rule: initial swipe direction chooses the moving handle.
                 initializeHorizontalSelection(keyboardView, initialDelta > 0f);
             } else {
-                // Align single-line selection edge only when anchor is opposite to swipe direction.
-                maybeCollapseSingleLineBeforeVertical(
+                // Track origin and align single-line edge only when anchor opposes swipe direction.
+                prepareVerticalSelection(
                         resolveInputConnection(keyboardView),
                         initialDelta > 0f);
             }
         } else {
             state = STATE_MOVING_CURSOR;
+            lastSelectionOrigin = -1;
         }
 
         // Emit 1 immediate step in the drag direction so activation feels responsive.
@@ -517,6 +529,12 @@ public final class SwipeSelectionHelper {
                 selMin = Math.max(0, Math.min(selectionTextLength, selMin));
                 selMax = Math.max(0, Math.min(selectionTextLength, selMax));
 
+                if (selMin == selMax) {
+                    lastSelectionOrigin = selMin;
+                } else if (lastSelectionOrigin < selMin || lastSelectionOrigin > selMax) {
+                    lastSelectionOrigin = -1;
+                }
+
                 if (movingRight) {
                     // Initial swipe RIGHT anchors the LEFT edge and moves the RIGHT handle.
                     selectionAnchor = selMin;
@@ -533,7 +551,7 @@ public final class SwipeSelectionHelper {
         }
     }
 
-    private static void maybeCollapseSingleLineBeforeVertical(
+    private static void prepareVerticalSelection(
             InputConnection connection,
             boolean movingDown) {
         if (connection == null) {
@@ -545,9 +563,20 @@ public final class SwipeSelectionHelper {
             if (extracted == null
                     || extracted.text == null
                     || extracted.selectionStart < 0
-                    || extracted.selectionEnd < 0
-                    || extracted.selectionStart == extracted.selectionEnd) {
+                    || extracted.selectionEnd < 0) {
                 return;
+            }
+
+            int len = extracted.text.length();
+            int selMin = Math.max(0, Math.min(len, Math.min(extracted.selectionStart, extracted.selectionEnd)));
+            int selMax = Math.max(0, Math.min(len, Math.max(extracted.selectionStart, extracted.selectionEnd)));
+
+            if (selMin == selMax) {
+                lastSelectionOrigin = selMin;
+                return;
+            }
+            if (lastSelectionOrigin < selMin || lastSelectionOrigin > selMax) {
+                lastSelectionOrigin = -1;
             }
 
             // Skip immediately whenever the anchor is already on the correct side.
@@ -558,9 +587,6 @@ public final class SwipeSelectionHelper {
                 return;
             }
 
-            int len = extracted.text.length();
-            int selMin = Math.max(0, Math.min(len, Math.min(extracted.selectionStart, extracted.selectionEnd)));
-            int selMax = Math.max(0, Math.min(len, Math.max(extracted.selectionStart, extracted.selectionEnd)));
             int selLen = selMax - selMin;
             if (selLen <= 0 || selLen > SINGLE_LINE_MAX_CHARS) {
                 return;
@@ -584,6 +610,7 @@ public final class SwipeSelectionHelper {
     private static void clearSelectionIfActive(ViewGroup keyboardView) {
         InputConnection connection = resolveInputConnection(keyboardView);
         if (connection == null) {
+            lastSelectionOrigin = -1;
             return;
         }
 
@@ -591,12 +618,17 @@ public final class SwipeSelectionHelper {
             ExtractedText extracted = connection.getExtractedText(new ExtractedTextRequest(), 0);
             if (extracted != null && extracted.selectionStart >= 0 && extracted.selectionEnd >= 0) {
                 if (extracted.selectionStart != extracted.selectionEnd) {
+                    int selMin = Math.min(extracted.selectionStart, extracted.selectionEnd);
                     int selMax = Math.max(extracted.selectionStart, extracted.selectionEnd);
+                    int targetPos = (lastSelectionOrigin >= selMin && lastSelectionOrigin <= selMax)
+                            ? lastSelectionOrigin
+                            : extracted.selectionStart;
                     if (extracted.text != null) {
-                        selMax = Math.min(selMax, extracted.text.length());
+                        targetPos = Math.max(0, Math.min(extracted.text.length(), targetPos));
                     }
-                    connection.setSelection(selMax, selMax);
+                    connection.setSelection(targetPos, targetPos);
                 }
+                lastSelectionOrigin = -1;
                 return;
             }
         } catch (Throwable ignored) {
@@ -607,10 +639,12 @@ public final class SwipeSelectionHelper {
         try {
             CharSequence selected = connection.getSelectedText(0);
             if (selected != null && selected.length() > 0) {
-                sendDpadKeyEvents(connection, KeyEvent.KEYCODE_DPAD_RIGHT, 1, false);
+                sendDpadKeyEvents(connection, KeyEvent.KEYCODE_DPAD_LEFT, 1, false);
             }
         } catch (Throwable ignored) {
             // Ignore IPC errors.
+        } finally {
+            lastSelectionOrigin = -1;
         }
     }
 
@@ -628,9 +662,11 @@ public final class SwipeSelectionHelper {
                 int nextFocus = Math.max(0, Math.min(selectionTextLength, selectionFocus + steps));
                 if (nextFocus != selectionFocus) {
                     selectionFocus = nextFocus;
+                    int start = Math.min(selectionAnchor, selectionFocus);
+                    int end = Math.max(selectionAnchor, selectionFocus);
                     try {
-                        // Preserve real anchor and moving focus natively.
-                        connection.setSelection(selectionAnchor, selectionFocus);
+                        // Always pass ordered [min, max] for universal editor compatibility.
+                        connection.setSelection(start, end);
                     } catch (Throwable ignored) {
                         useExactSelectionRange = false;
                         sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true);
