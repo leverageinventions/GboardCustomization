@@ -25,6 +25,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.Button;
@@ -154,7 +155,7 @@ public final class CustomSettingsHelper {
     }
 
     /**************************************************************************
-     *               FULL-SCREEN SETTINGS PAGE (JASON-STYLE)                  *
+     *           FULL-SCREEN SETTINGS PAGE (GBOARD MATERIAL 3 STYLE)          *
      **************************************************************************/
 
     public static void maybeAttachCustomSettingsPage(final Activity activity) {
@@ -169,16 +170,19 @@ public final class CustomSettingsHelper {
         ensureInitialized(activity);
 
         boolean dark = isDarkTheme(activity);
-        int pageBg = dark ? 0xFF131314 : 0xFFF8F9FA;
-        int cardBg = dark ? 0xFF1E1F22 : 0xFFFFFFFF;
-        int cardStroke = dark ? 0xFF2E3136 : 0xFFE0E3E7;
-        int primaryText = dark ? 0xFFE3E3E3 : 0xFF1F1F1F;
-        int secondaryText = dark ? 0xFFA8C7FA : 0xFF5F6368;
-        int helperText = dark ? 0xFF9AA0A6 : 0xFF5F6368;
-        int accentColor = dark ? 0xFFA8C7FA : 0xFF0B57D0;
-        int inputBg = dark ? 0xFF131314 : 0xFFF1F3F4;
-        int inputStroke = dark ? 0xFF3C4043 : 0xFFDADCE0;
+        int pageBg = dark ? 0xFF131316 : 0xFFEEEDF4;
+        int cardBg = dark ? 0xFF1E1F24 : 0xFFFFFFFF;
+        int primaryText = dark ? 0xFFE4E2E9 : 0xFF1B1B1F;
+        int sectionTitleColor = dark ? 0xFFB8C7F8 : 0xFF415386;
+        int helperText = dark ? 0xFFA2A3AE : 0xFF46464F;
+        int accentColor = dark ? 0xFFB8C7F8 : 0xFF415386;
+        int primaryButtonText = dark ? 0xFF14234A : 0xFFFFFFFF;
+        int tonalButtonBg = dark ? 0xFF2D3448 : 0xFFDCE3FC;
+        int tonalButtonText = dark ? 0xFFDCE3FC : 0xFF1B2B52;
+        int inputBg = dark ? 0xFF282930 : 0xFFEEEDF4;
         int rippleColor = dark ? 0x33FFFFFF : 0x1F000000;
+
+        applySystemBarStyle(activity, pageBg, dark);
 
         final LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -187,11 +191,11 @@ public final class CustomSettingsHelper {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // --- Top Toolbar (Back Arrow + Title + Jason's Circular Reload Button) ---
+        // --- Top Bar (Back Arrow + Circular Reload Button) ---
         LinearLayout toolbar = new LinearLayout(activity);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(dp(activity, 8), dp(activity, 8), dp(activity, 8), dp(activity, 8));
+        toolbar.setPadding(dp(activity, 8), dp(activity, 8), dp(activity, 8), dp(activity, 4));
         toolbar.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(activity, 56)));
@@ -205,16 +209,9 @@ public final class CustomSettingsHelper {
         });
         toolbar.addView(backButton);
 
-        TextView titleView = new TextView(activity);
-        titleView.setText("Customization");
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
-        titleView.setTypeface(Typeface.DEFAULT_BOLD);
-        titleView.setTextColor(primaryText);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleParams.leftMargin = dp(activity, 8);
-        titleView.setLayoutParams(titleParams);
-        toolbar.addView(titleView);
+        View spacer = new View(activity);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+        toolbar.addView(spacer);
 
         View reloadButton = buildReloadButton(activity, accentColor, rippleColor);
         toolbar.addView(reloadButton);
@@ -231,13 +228,28 @@ public final class CustomSettingsHelper {
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         int sidePad = dp(activity, 16);
-        content.setPadding(sidePad, dp(activity, 8), sidePad, dp(activity, 28));
+        content.setPadding(sidePad, dp(activity, 4), sidePad, dp(activity, 28));
         scrollView.addView(content);
         root.addView(scrollView);
 
+        // --- Large Gboard-Style Page Header ---
+        TextView pageTitle = new TextView(activity);
+        pageTitle.setText("Customization");
+        pageTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f);
+        pageTitle.setTypeface(Typeface.DEFAULT);
+        pageTitle.setTextColor(primaryText);
+        LinearLayout.LayoutParams pageTitleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pageTitleParams.leftMargin = dp(activity, 4);
+        pageTitleParams.topMargin = dp(activity, 8);
+        pageTitleParams.bottomMargin = dp(activity, 20);
+        pageTitle.setLayoutParams(pageTitleParams);
+        content.addView(pageTitle);
+
         // --- Card 1: Number Key Snippets (0-9) ---
-        LinearLayout snippetsCard = createSectionCard(activity, cardBg, cardStroke);
-        snippetsCard.addView(createSectionHeader(activity, "Number Key Snippets (0-9)", accentColor));
+        LinearLayout snippetsCard = createSectionCard(activity, cardBg);
+        snippetsCard.addView(createSectionHeader(activity, "Number Key Snippets (0-9)", sectionTitleColor));
         snippetsCard.addView(createHelperText(
                 activity,
                 "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload after saving.",
@@ -258,7 +270,7 @@ public final class CustomSettingsHelper {
             badge.setText(String.valueOf(i));
             badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
             badge.setTypeface(Typeface.DEFAULT_BOLD);
-            badge.setTextColor(secondaryText);
+            badge.setTextColor(sectionTitleColor);
             badge.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
                     dp(activity, 28),
@@ -274,8 +286,7 @@ public final class CustomSettingsHelper {
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
                     primaryText,
                     helperText,
-                    inputBg,
-                    inputStroke);
+                    inputBg);
             input.setMaxLines(4);
             input.setLayoutParams(new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -287,8 +298,8 @@ public final class CustomSettingsHelper {
         content.addView(snippetsCard);
 
         // --- Card 2: Gemini API Key ---
-        LinearLayout apiCard = createSectionCard(activity, cardBg, cardStroke);
-        apiCard.addView(createSectionHeader(activity, "Gemini API Key", accentColor));
+        LinearLayout apiCard = createSectionCard(activity, cardBg);
+        apiCard.addView(createSectionHeader(activity, "Gemini API Key", sectionTitleColor));
         apiCard.addView(createHelperText(
                 activity,
                 "Stored privately on this device only.",
@@ -300,7 +311,7 @@ public final class CustomSettingsHelper {
         LinearLayout.LayoutParams apiRowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        apiRowParams.topMargin = dp(activity, 10);
+        apiRowParams.topMargin = dp(activity, 12);
         apiRow.setLayoutParams(apiRowParams);
 
         final int maskedInputType =
@@ -315,18 +326,18 @@ public final class CustomSettingsHelper {
                 maskedInputType,
                 primaryText,
                 helperText,
-                inputBg,
-                inputStroke);
+                inputBg);
         apiKeyInput.setSingleLine(true);
         apiKeyInput.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         apiRow.addView(apiKeyInput);
 
-        final Button toggleButton = createPillButton(activity, "Show", inputBg, primaryText, inputStroke);
+        final Button toggleButton = createPillButton(
+                activity, "Show", tonalButtonBg, tonalButtonText, rippleColor);
         LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        toggleParams.leftMargin = dp(activity, 8);
+        toggleParams.leftMargin = dp(activity, 10);
         toggleButton.setLayoutParams(toggleParams);
         final boolean[] isKeyVisible = new boolean[]{false};
         toggleButton.setOnClickListener(new View.OnClickListener() {
@@ -346,19 +357,19 @@ public final class CustomSettingsHelper {
         content.addView(apiCard);
 
         // --- Card 3: Save & Quick Backup ---
-        LinearLayout actionsCard = createSectionCard(activity, cardBg, cardStroke);
-        actionsCard.addView(createSectionHeader(activity, "Save & Backup", accentColor));
+        LinearLayout actionsCard = createSectionCard(activity, cardBg);
+        actionsCard.addView(createSectionHeader(activity, "Save & Backup", sectionTitleColor));
 
         Button saveButton = createPillButton(
                 activity,
                 "Save Changes",
                 accentColor,
-                dark ? 0xFF062E6F : 0xFFFFFFFF,
-                accentColor);
+                primaryButtonText,
+                rippleColor);
         LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        saveParams.topMargin = dp(activity, 12);
+        saveParams.topMargin = dp(activity, 14);
         saveButton.setLayoutParams(saveParams);
         saveButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -384,7 +395,8 @@ public final class CustomSettingsHelper {
         backupRowParams.topMargin = dp(activity, 10);
         backupRow.setLayoutParams(backupRowParams);
 
-        Button exportButton = createPillButton(activity, "Export JSON", inputBg, primaryText, inputStroke);
+        Button exportButton = createPillButton(
+                activity, "Export JSON", tonalButtonBg, tonalButtonText, rippleColor);
         exportButton.setLayoutParams(new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         exportButton.setOnClickListener(new View.OnClickListener() {
@@ -395,7 +407,8 @@ public final class CustomSettingsHelper {
         });
         backupRow.addView(exportButton);
 
-        Button importButton = createPillButton(activity, "Import JSON", inputBg, primaryText, inputStroke);
+        Button importButton = createPillButton(
+                activity, "Import JSON", tonalButtonBg, tonalButtonText, rippleColor);
         LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         importParams.leftMargin = dp(activity, 10);
@@ -426,6 +439,34 @@ public final class CustomSettingsHelper {
         }
 
         activity.setContentView(root);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applySystemBarStyle(Activity activity, int barColor, boolean dark) {
+        try {
+            Window window = activity.getWindow();
+            if (window == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                window.setStatusBarColor(barColor);
+                window.setNavigationBarColor(barColor);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                View decorView = window.getDecorView();
+                if (decorView != null) {
+                    int flags = decorView.getSystemUiVisibility();
+                    if (dark) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    } else {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    }
+                    decorView.setSystemUiVisibility(flags);
+                }
+            }
+        } catch (Throwable ignored) {
+            // System bar tinting is best-effort.
+        }
     }
 
     /**************************************************************************
@@ -657,10 +698,10 @@ public final class CustomSettingsHelper {
      *                              UI HELPERS                                *
      **************************************************************************/
 
-    private static LinearLayout createSectionCard(Context context, int bgColor, int strokeColor) {
+    private static LinearLayout createSectionCard(Context context, int bgColor) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(context, 16);
+        int pad = dp(context, 18);
         card.setPadding(pad, pad, pad, pad);
 
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -671,8 +712,7 @@ public final class CustomSettingsHelper {
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(bgColor);
-        bg.setCornerRadius(dp(context, 18));
-        bg.setStroke(dp(context, 1), strokeColor);
+        bg.setCornerRadius(dp(context, 24));
         card.setBackground(bg);
         return card;
     }
@@ -706,8 +746,7 @@ public final class CustomSettingsHelper {
             int inputType,
             int textColor,
             int hintColor,
-            int bgColor,
-            int strokeColor) {
+            int bgColor) {
         EditText editText = new EditText(context);
         editText.setText(initialValue);
         editText.setHint(hint);
@@ -716,14 +755,13 @@ public final class CustomSettingsHelper {
         editText.setTextColor(textColor);
         editText.setHintTextColor(hintColor);
 
-        int padH = dp(context, 12);
-        int padV = dp(context, 10);
+        int padH = dp(context, 14);
+        int padV = dp(context, 11);
         editText.setPadding(padH, padV, padH, padV);
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(bgColor);
-        bg.setCornerRadius(dp(context, 12));
-        bg.setStroke(dp(context, 1), strokeColor);
+        bg.setCornerRadius(dp(context, 14));
         editText.setBackground(bg);
 
         return editText;
@@ -734,22 +772,26 @@ public final class CustomSettingsHelper {
             String label,
             int bgColor,
             int textColor,
-            int strokeColor) {
+            int rippleColor) {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         button.setTypeface(Typeface.DEFAULT_BOLD);
         button.setTextColor(textColor);
-        button.setMinHeight(dp(context, 42));
-        button.setMinimumHeight(dp(context, 42));
-        button.setPadding(dp(context, 16), dp(context, 8), dp(context, 16), dp(context, 8));
+        button.setMinHeight(dp(context, 44));
+        button.setMinimumHeight(dp(context, 44));
+        button.setPadding(dp(context, 18), dp(context, 10), dp(context, 18), dp(context, 10));
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            button.setElevation(0f);
+            button.setStateListAnimator(null);
+        }
 
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(bgColor);
-        bg.setCornerRadius(dp(context, 21));
-        bg.setStroke(dp(context, 1), strokeColor);
-        button.setBackground(bg);
+        bg.setCornerRadius(dp(context, 22));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), bg, null));
         return button;
     }
 
