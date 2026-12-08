@@ -63,23 +63,23 @@ public final class FavemojiHelper {
 
     /**
      * Replaces Gboard's emoji_shares table with the user's favorite emojis in exact order.
-     * No-op when disabled or when the emoji list is empty.
+     * Returns null on success (or when disabled), or a short error message if SQLite fails.
      */
-    public static synchronized void syncFavoritesToDatabase(
+    public static synchronized String syncFavoritesToDatabase(
             Context context,
             boolean enabled,
             String rawEmojis) {
         if (context == null || !enabled) {
-            return;
+            return null;
         }
         List<String> emojis = parseEmojis(rawEmojis);
         if (emojis.isEmpty()) {
-            return;
+            return null;
         }
 
         File dbFile = context.getDatabasePath(EXPRESSION_HISTORY_DB);
         if (dbFile == null || !dbFile.exists()) {
-            return;
+            return null;
         }
 
         SQLiteDatabase db = null;
@@ -89,9 +89,12 @@ public final class FavemojiHelper {
                     null,
                     SQLiteDatabase.OPEN_READWRITE);
 
+            // Wait up to 3s if Gboard's own WAL connection is briefly busy.
+            execPragma(db, "PRAGMA busy_timeout = 3000");
+
             Set<String> columns = readTableColumns(db, TABLE_EMOJI_SHARES);
             if (columns.isEmpty() || !columns.contains("emoji")) {
-                return;
+                return null;
             }
 
             long nowMillis = System.currentTimeMillis();
@@ -131,14 +134,38 @@ public final class FavemojiHelper {
             } finally {
                 db.endTransaction();
             }
-        } catch (Throwable ignored) {
-            // Never crash Gboard if the database is locked or schema differs.
+
+            // Flush WAL frames into the main DB file before Reload kills the process.
+            execPragma(db, "PRAGMA wal_checkpoint(TRUNCATE)");
+            return null;
+        } catch (Throwable t) {
+            return "Favemoji sync error: " + t.getClass().getSimpleName() + ": " + t.getMessage();
         } finally {
             if (db != null) {
                 try {
                     db.close();
                 } catch (Throwable ignored) {
                     // Ignore close error.
+                }
+            }
+        }
+    }
+
+    private static void execPragma(SQLiteDatabase db, String pragma) {
+        Cursor c = null;
+        try {
+            c = db.rawQuery(pragma, null);
+            if (c != null) {
+                c.moveToFirst();
+            }
+        } catch (Throwable ignored) {
+            // Best-effort pragma.
+        } finally {
+            if (c != null) {
+                try {
+                    c.close();
+                } catch (Throwable ignored) {
+                    // Ignore.
                 }
             }
         }
