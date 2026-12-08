@@ -7,7 +7,7 @@ import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
-import [invalid URL]smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
@@ -43,7 +43,7 @@ private const val BOOLEAN_SUPPLIER_TYPE = "Ljava/util/function/BooleanSupplier;"
 private const val KEY_EVENT_DISPATCH_FLAG = 0x40000000
 private const val SPECIAL_ACTION_FLAG = 0x20000000
 
-// Special action IDs matching [invalid URL]
+// Special action IDs matching KeyShortcutHelper.java.
 private const val SPECIAL_INDENT = SPECIAL_ACTION_FLAG or 0x1
 private const val SPECIAL_DOC_START = SPECIAL_ACTION_FLAG or 0x2
 private const val SPECIAL_DOC_END = SPECIAL_ACTION_FLAG or 0x3
@@ -325,7 +325,7 @@ val keyShortcutPatch = patch(
         // 0. Ensure CustomSettingsHelper cache initializes before key metadata binding.
         runCatching { mutableClassDefBy(RUNTIME_CLASS) }.getOrNull()?.let { runtimeClass ->
             runtimeClass.methods.firstOrNull { method ->
-                [invalid URL] == "maybePatchMetadata" && method.parameterTypes.size == 2
+                method.name == "maybePatchMetadata" && method.parameterTypes.size == 2
             }?.addInstructions(
                 0,
                 """
@@ -421,7 +421,7 @@ val keyShortcutPatch = patch(
         policyClass.methods.add(resolveCustomMethod)
 
         val resolveMethod = policyClass.methods.firstOrNull {
-            [invalid URL] == "resolve" && it.parameterTypes == listOf("I", "Ljava/lang/String;")
+            it.name == "resolve" && it.parameterTypes == listOf("I", "Ljava/lang/String;")
         } ?: return@finalize
 
         resolveMethod.addInstructions(
@@ -476,13 +476,13 @@ val keyShortcutPatch = patch(
         placementClass.methods.add(applyCustomLabelMethod)
 
         val insertMethod = reflectionHandlesClass.methods.firstOrNull {
-            [invalid URL] == "insertLongPressAction"
+            it.name == "insertLongPressAction"
         } ?: return@finalize
 
         val insertInstructions = insertMethod.implementation?.instructions ?: return@finalize
         val labelsCallIndex = insertInstructions.indexOfFirst { instruction ->
             val ref = (instruction as? ReferenceInstruction)?.reference as? MethodReference
-            ref?.definingClass == PLACEMENT_CLASS && [invalid URL] == "labels"
+            ref?.definingClass == PLACEMENT_CLASS && ref.name == "labels"
         }
         if (labelsCallIndex >= 0 && labelsCallIndex + 1 < insertInstructions.size) {
             val moveResultInstruction = insertInstructions[labelsCallIndex + 1] as? OneRegisterInstruction
@@ -500,7 +500,7 @@ val keyShortcutPatch = patch(
 
         // 4. Route KEY_EVENT_DISPATCH_FLAG and SPECIAL_ACTION_FLAG inside both perform() overloads.
         val imsPerformMethod = editorActionsClass.methods.firstOrNull { method ->
-            [invalid URL] == "perform" &&
+            method.name == "perform" &&
                 method.parameterTypes == listOf(IMS_TYPE, "I", "Z", BOOLEAN_SUPPLIER_TYPE)
         }
         imsPerformMethod?.addInstructions(
@@ -532,7 +532,7 @@ val keyShortcutPatch = patch(
         )
 
         val icPerformMethod = editorActionsClass.methods.firstOrNull { method ->
-            [invalid URL] == "perform" &&
+            method.name == "perform" &&
                 method.parameterTypes == listOf(INPUT_CONNECTION_TYPE, "I", "Z", BOOLEAN_SUPPLIER_TYPE)
         }
         icPerformMethod?.addInstructions(
