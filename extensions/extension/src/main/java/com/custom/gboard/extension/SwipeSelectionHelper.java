@@ -39,7 +39,7 @@ public final class SwipeSelectionHelper {
     // Movement threshold (dp) on Letters and Delete to cancel popups/hold-delete early.
     private static final float EARLY_CANCEL_DP = 8.0f;
 
-    // Maximum selected length eligible for single-line right-edge collapse before upward swipe.
+    // Maximum selected length eligible for single-line anchor alignment before vertical swipe.
     private static final int SINGLE_LINE_MAX_CHARS = 60;
 
     // Feature toggles for Spacebar and Enter.
@@ -107,9 +107,6 @@ public final class SwipeSelectionHelper {
     // Tracks whether a Letter or Delete press was already cancelled early during a slow swipe.
     private static boolean keyCancelledEarly = false;
 
-    // Tracks whether KEYCODE_SHIFT_LEFT is currently held down for vertical selection.
-    private static boolean verticalShiftHeld = false;
-
     // Buffered ACTION_DOWN for Shift, Spacebar, and Enter (no hold timeout).
     private static MotionEvent bufferedDown = null;
 
@@ -134,7 +131,6 @@ public final class SwipeSelectionHelper {
     }
 
     public static void resetState() {
-        releaseVerticalShift(null);
         recycleBufferedDown();
         state = STATE_IDLE;
         activeAxis = AXIS_NONE;
@@ -349,8 +345,6 @@ public final class SwipeSelectionHelper {
     }
 
     private static boolean handleActionEnd(ViewGroup keyboardView, MotionEvent event, int action) {
-        releaseVerticalShift(resolveInputConnection(keyboardView));
-
         boolean wasActive = isSwipeActive();
         boolean wasKeyCancelled = keyCancelledEarly;
         int endedKeyType = initialKeyType;
@@ -388,6 +382,9 @@ public final class SwipeSelectionHelper {
                     if (isQuickTap && stayedInsideEnter) {
                         replayToView(keyboardView, pendingDown);
                         replayToView(keyboardView, event);
+                    } else if (endedKeyType == KEY_SPACEBAR && !isQuickTap) {
+                        // Long-held Spacebar released without swiping: deselect active text cleanly.
+                        clearSelectionIfActive(keyboardView);
                     }
                 }
             } finally {
@@ -425,12 +422,10 @@ public final class SwipeSelectionHelper {
                 // Original SwipeSelection rule: initial swipe direction chooses the moving handle.
                 initializeHorizontalSelection(keyboardView, initialDelta > 0f);
             } else {
-                InputConnection connection = resolveInputConnection(keyboardView);
-                if (initialDelta < 0f) {
-                    maybeCollapseSingleLineBeforeUp(connection);
-                }
-                // Hold KEYCODE_SHIFT_LEFT continuously for the entire vertical selection gesture.
-                pressVerticalShift(connection);
+                // Align single-line selection edge only when anchor is opposite to swipe direction.
+                maybeCollapseSingleLineBeforeVertical(
+                        resolveInputConnection(keyboardView),
+                        initialDelta > 0f);
             }
         } else {
             state = STATE_MOVING_CURSOR;
@@ -538,86 +533,84 @@ public final class SwipeSelectionHelper {
         }
     }
 
-    private static void maybeCollapseSingleLineBeforeUp(InputConnection connection) {
+    private static void maybeCollapseSingleLineBeforeVertical(
+            InputConnection connection,
+            boolean movingDown) {
         if (connection == null) {
             return;
         }
 
         try {
             ExtractedText extracted = connection.getExtractedText(new ExtractedTextRequest(), 0);
-            if (extracted == null || extracted.text == null) {
+            if (extracted == null
+                    || extracted.text == null
+                    || extracted.selectionStart < 0
+                    || extracted.selectionEnd < 0
+                    || extracted.selectionStart == extracted.selectionEnd) {
                 return;
             }
-            // Skip when there is no selection or the editor already preserved right-side anchor.
-            if (extracted.selectionStart < 0
-                    || extracted.selectionEnd < 0
-                    || extracted.selectionStart >= extracted.selectionEnd) {
+
+            // Skip immediately whenever the anchor is already on the correct side.
+            if (!movingDown && extracted.selectionStart > extracted.selectionEnd) {
+                return;
+            }
+            if (movingDown && extracted.selectionStart < extracted.selectionEnd) {
                 return;
             }
 
             int len = extracted.text.length();
-            int selStart = Math.max(0, Math.min(len, extracted.selectionStart));
-            int selEnd = Math.max(0, Math.min(len, extracted.selectionEnd));
-            int selLen = selEnd - selStart;
+            int selMin = Math.max(0, Math.min(len, Math.min(extracted.selectionStart, extracted.selectionEnd)));
+            int selMax = Math.max(0, Math.min(len, Math.max(extracted.selectionStart, extracted.selectionEnd)));
+            int selLen = selMax - selMin;
             if (selLen <= 0 || selLen > SINGLE_LINE_MAX_CHARS) {
                 return;
             }
 
-            CharSequence selected = extracted.text.subSequence(selStart, selEnd);
+            CharSequence selected = extracted.text.subSequence(selMin, selMax);
             for (int i = 0; i < selected.length(); i++) {
                 if (selected.charAt(i) == '\n') {
                     return;
                 }
             }
 
-            // Collapse to right edge so upward Shift + DPAD_UP keeps the original phrase selected.
-            connection.setSelection(selEnd, selEnd);
+            // Collapse to the anchor edge so vertical Shift + DPAD keeps the original phrase.
+            int targetEdge = movingDown ? selMin : selMax;
+            connection.setSelection(targetEdge, targetEdge);
         } catch (Throwable ignored) {
             // Fall through to standard vertical selection.
         }
     }
 
-    private static void pressVerticalShift(InputConnection connection) {
-        if (verticalShiftHeld || connection == null) {
+    private static void clearSelectionIfActive(ViewGroup keyboardView) {
+        InputConnection connection = resolveInputConnection(keyboardView);
+        if (connection == null) {
             return;
         }
-        long now = SystemClock.uptimeMillis();
-        int metaState = KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON;
-        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
-        KeyEvent shiftDown = new KeyEvent(
-                now, now, KeyEvent.ACTION_DOWN,
-                KeyEvent.KEYCODE_SHIFT_LEFT, 0, metaState,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD);
-        try {
-            connection.sendKeyEvent(shiftDown);
-            verticalShiftHeld = true;
-        } catch (Throwable ignored) {
-            verticalShiftHeld = false;
-        }
-    }
 
-    private static void releaseVerticalShift(InputConnection connection) {
-        if (!verticalShiftHeld) {
-            return;
-        }
-        verticalShiftHeld = false;
-        if (connection == null) {
-            InputMethodService service = activeServiceRef.get();
-            connection = service != null ? service.getCurrentInputConnection() : null;
-        }
-        if (connection == null) {
-            return;
-        }
-        long now = SystemClock.uptimeMillis();
-        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
-        KeyEvent shiftUp = new KeyEvent(
-                now, now, KeyEvent.ACTION_UP,
-                KeyEvent.KEYCODE_SHIFT_LEFT, 0, 0,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD);
         try {
-            connection.sendKeyEvent(shiftUp);
+            ExtractedText extracted = connection.getExtractedText(new ExtractedTextRequest(), 0);
+            if (extracted != null && extracted.selectionStart >= 0 && extracted.selectionEnd >= 0) {
+                if (extracted.selectionStart != extracted.selectionEnd) {
+                    int selMax = Math.max(extracted.selectionStart, extracted.selectionEnd);
+                    if (extracted.text != null) {
+                        selMax = Math.min(selMax, extracted.text.length());
+                    }
+                    connection.setSelection(selMax, selMax);
+                }
+                return;
+            }
         } catch (Throwable ignored) {
-            // Ignore IPC errors on Shift release.
+            // Fall through to WebView fallback below.
+        }
+
+        // Fallback for editors (e.g. WebViews) that do not expose ExtractedText.
+        try {
+            CharSequence selected = connection.getSelectedText(0);
+            if (selected != null && selected.length() > 0) {
+                sendDpadKeyEvents(connection, KeyEvent.KEYCODE_DPAD_RIGHT, 1, false);
+            }
+        } catch (Throwable ignored) {
+            // Ignore IPC errors.
         }
     }
 
@@ -640,16 +633,16 @@ public final class SwipeSelectionHelper {
                         connection.setSelection(selectionAnchor, selectionFocus);
                     } catch (Throwable ignored) {
                         useExactSelectionRange = false;
-                        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true, true);
+                        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true);
                     }
                 }
             } else {
-                sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true, true);
+                sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true);
             }
             return;
         }
 
-        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), false, false);
+        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), false);
     }
 
     private static void dispatchVerticalSteps(ViewGroup keyboardView, int steps) {
@@ -660,22 +653,20 @@ public final class SwipeSelectionHelper {
 
         boolean isSelecting = state == STATE_SELECTING;
         int keyCode = steps > 0 ? KeyEvent.KEYCODE_DPAD_DOWN : KeyEvent.KEYCODE_DPAD_UP;
-        // Shift is already held continuously for vertical selection; no per-step Shift wrap.
-        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), isSelecting, false);
+        sendDpadKeyEvents(connection, keyCode, Math.abs(steps), isSelecting);
     }
 
     private static void sendDpadKeyEvents(
             InputConnection connection,
             int keyCode,
             int count,
-            boolean withShiftMeta,
-            boolean wrapShiftKey) {
-        int metaState = withShiftMeta ? (KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON) : 0;
+            boolean withShift) {
+        int metaState = withShift ? (KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON) : 0;
         int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
 
         boolean shiftSent = false;
         try {
-            if (wrapShiftKey) {
+            if (withShift) {
                 long shiftDownTime = SystemClock.uptimeMillis();
                 KeyEvent shiftDown = new KeyEvent(
                         shiftDownTime, shiftDownTime, KeyEvent.ACTION_DOWN,
