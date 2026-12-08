@@ -211,7 +211,7 @@ public final class CustomSettingsHelper {
         return null;
     }
 
-    private static synchronized void saveAll(
+    private static synchronized String saveAll(
             Context context,
             String[] snippets,
             boolean favemojiEnabled,
@@ -220,7 +220,7 @@ public final class CustomSettingsHelper {
             boolean hideUndoSuggestions,
             String apiKey) {
         if (context == null) {
-            return;
+            return null;
         }
         Context app = context.getApplicationContext();
         if (app == null) {
@@ -258,8 +258,9 @@ public final class CustomSettingsHelper {
         cacheLoaded = true;
 
         if (cachedFavemojiActive) {
-            FavemojiHelper.syncFavoritesToDatabase(app, true, safeFavemojis);
+            return FavemojiHelper.syncFavoritesToDatabase(app, true, safeFavemojis);
         }
+        return null;
     }
 
     private static int parsePositiveInt(String raw) {
@@ -527,37 +528,12 @@ public final class CustomSettingsHelper {
         favemojiInput.setMaxLines(6);
         favemojiInput.setGravity(Gravity.TOP | Gravity.START);
         favemojiInput.setLineSpacing(0f, 1.25f);
-        favemojiInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f);
+        favemojiInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f);
         LinearLayout.LayoutParams favInputParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         favInputParams.topMargin = dp(activity, 12);
         favemojiInput.setLayoutParams(favInputParams);
-        // Auto-calibrate emoji size to match the configured column count (default 9 per row x 4 rows).
-        final int targetColumns = savedCols > 0 ? savedCols : 9;
-        favemojiInput.post(new Runnable() {
-            @Override
-            public void run() {
-                int usableWidth = favemojiInput.getWidth()
-                        - favemojiInput.getPaddingLeft()
-                        - favemojiInput.getPaddingRight();
-                if (usableWidth <= 0) {
-                    return;
-                }
-                float currentPx = favemojiInput.getTextSize();
-                float sampleWidth = favemojiInput.getPaint().measureText("\uD83D\uDE00");
-                if (sampleWidth > 0f) {
-                    float targetEmojiWidth = usableWidth / (targetColumns + 0.25f);
-                    float scaledPx = currentPx * (targetEmojiWidth / sampleWidth);
-                    float minPx = TypedValue.applyDimension(
-                            TypedValue.COMPLEX_UNIT_SP, 16f, activity.getResources().getDisplayMetrics());
-                    float maxPx = TypedValue.applyDimension(
-                            TypedValue.COMPLEX_UNIT_SP, 30f, activity.getResources().getDisplayMetrics());
-                    float clampedPx = Math.max(minPx, Math.min(maxPx, scaledPx));
-                    favemojiInput.setTextSize(TypedValue.COMPLEX_UNIT_PX, clampedPx);
-                }
-            }
-        });
         favemojiCard.addView(favemojiInput);
 
         content.addView(favemojiCard);
@@ -686,7 +662,7 @@ public final class CustomSettingsHelper {
                 for (int i = 0; i < 10; i++) {
                     updated[i] = snippetInputs[i].getText().toString();
                 }
-                saveAll(
+                String syncError = saveAll(
                         activity,
                         updated,
                         favemojiSwitch.isChecked(),
@@ -694,10 +670,14 @@ public final class CustomSettingsHelper {
                         favemojiInput.getText().toString(),
                         undoSwitch.isChecked(),
                         apiKeyInput.getText().toString());
-                Toast.makeText(
-                        activity,
-                        "Saved. Tap Reload (top-right) to apply.",
-                        Toast.LENGTH_SHORT).show();
+                if (syncError != null) {
+                    Toast.makeText(activity, syncError, Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(
+                            activity,
+                            "Saved. Tap Reload (top-right) to apply.",
+                            Toast.LENGTH_SHORT).show();
+                }
             }
         });
         backupCard.addView(saveButton);
