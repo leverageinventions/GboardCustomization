@@ -769,7 +769,7 @@ public final class KeyShortcutHelper {
 
         Matcher blockMatcher = BLOCK_COMMENT_PATTERN.matcher(selected);
         if (blockMatcher.matches()) {
-            String inner = unescapeNestedBlockEnd([invalid URL](1));
+            String inner = unescapeNestedBlockEnd(blockMatcher.group(1));
             int newStart = startOffset + selStart;
             connection.beginBatchEdit();
             connection.setSelection(newStart, startOffset + selEnd);
@@ -878,12 +878,12 @@ public final class KeyShortcutHelper {
         Locale locale = Locale.getDefault();
 
         String res = replaceWithTransform(CASUAL_CONSECUTIVE_QUESTIONS, input,
-                m -> ", " + [invalid URL](1).toLowerCase(locale));
+                m -> ", " + m.group(1).toLowerCase(locale));
         res = CASUAL_OPEN_MARKS.matcher(res).replaceAll("");
         res = replaceWithTransform(CASUAL_ELLIPSIS, res,
-                m -> [invalid URL](1) + " " + [invalid URL](2).toLowerCase(locale));
+                m -> m.group(1) + " " + m.group(2).toLowerCase(locale));
         res = replaceWithTransform(CASUAL_PERIOD_MID, res,
-                m -> ", " + [invalid URL](1).toLowerCase(locale));
+                m -> ", " + m.group(1).toLowerCase(locale));
         res = CASUAL_TRAILING_PERIOD.matcher(res).replaceAll("").trim();
         return res;
     }
@@ -946,7 +946,7 @@ public final class KeyShortcutHelper {
             hadSelection = true;
         }
 
-        Pattern pattern = Pattern.compile(query, Pattern.LITERAL | [invalid URL]_INSENSITIVE | Pattern.UNICODE_CASE);
+        Pattern pattern = Pattern.compile(query, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         Matcher matcher = pattern.matcher(text);
 
         int matchStart = -1;
@@ -1003,7 +1003,7 @@ public final class KeyShortcutHelper {
         if (extracted == null) {
             return false;
         }
-        String text = [invalid URL]String();
+        String text = extracted.text.toString();
         int len = text.length();
         if (len == 0) {
             return false;
@@ -1023,7 +1023,7 @@ public final class KeyShortcutHelper {
             return false;
         }
 
-        Pattern pattern = Pattern.compile(query, Pattern.LITERAL | [invalid URL]_INSENSITIVE | Pattern.UNICODE_CASE);
+        Pattern pattern = Pattern.compile(query, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         String replaced = pattern.matcher(text).replaceAll(Matcher.quoteReplacement(replacement));
         if (replaced.equals(text)) {
             return false;
