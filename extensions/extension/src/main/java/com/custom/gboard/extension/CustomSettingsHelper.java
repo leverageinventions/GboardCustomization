@@ -64,6 +64,7 @@ public final class CustomSettingsHelper {
             "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
 
     private static final Long ZERO_LONG = 0L;
+    private static final String SUPPRESS_ALL_APPS_PATTERN = ".*";
 
     /**************************************************************************
      *                          IN-MEMORY CACHE                               *
@@ -81,6 +82,7 @@ public final class CustomSettingsHelper {
     private static volatile String cachedGeminiApiKey = "";
 
     private static volatile Object undoMaxChunkFlag = null;
+    private static volatile Object undoSuppressAppPatternFlag = null;
     private static volatile Object emojiPickerColumnsFlag = null;
 
     private CustomSettingsHelper() {
@@ -192,18 +194,29 @@ public final class CustomSettingsHelper {
         }
     }
 
+    public static void registerUndoSuppressAppPatternFlag(Object flag) {
+        if (flag != null) {
+            undoSuppressAppPatternFlag = flag;
+        }
+    }
+
     public static void registerEmojiPickerColumnsFlag(Object flag) {
         if (flag != null) {
             emojiPickerColumnsFlag = flag;
         }
     }
 
-    public static Long getFlagLongOverride(Object flag) {
+    public static Object getFlagOverride(Object flag) {
         if (flag == null) {
             return null;
         }
-        if (flag == undoMaxChunkFlag && cachedHideUndoSuggestions) {
-            return ZERO_LONG;
+        if (cachedHideUndoSuggestions) {
+            if (flag == undoMaxChunkFlag) {
+                return ZERO_LONG;
+            }
+            if (flag == undoSuppressAppPatternFlag) {
+                return SUPPRESS_ALL_APPS_PATTERN;
+            }
         }
         if (flag == emojiPickerColumnsFlag && cachedEmojiPickerColumns > 0) {
             return Long.valueOf(cachedEmojiPickerColumns);
@@ -257,10 +270,7 @@ public final class CustomSettingsHelper {
         editor.apply();
         cacheLoaded = true;
 
-        if (cachedFavemojiActive) {
-            return FavemojiHelper.syncFavoritesToDatabase(app, true, safeFavemojis);
-        }
-        return null;
+        return FavemojiHelper.syncFavoritesToDatabase(app, favemojiEnabled, safeFavemojis);
     }
 
     private static int parsePositiveInt(String raw) {
@@ -562,7 +572,7 @@ public final class CustomSettingsHelper {
         undoTextCol.addView(createItemTitle(activity, "Hide Undo/Redo suggestions", primaryText));
         undoTextCol.addView(createHelperText(
                 activity,
-                "Overrides undo_max_chunk to 0 so proactive Undo/Redo chips stay hidden.",
+                "Overrides undo_max_chunk (0) and undo_suppress_app_pattern (.*) so Undo/Redo chips never appear.",
                 helperText));
         undoRow.addView(undoTextCol);
 
