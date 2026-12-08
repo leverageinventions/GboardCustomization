@@ -1,10 +1,17 @@
 package com.custom.gboard
 
+import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
+import com.android.tools.smali.dexlib2.iface.reference.TypeReference
 import org.w3c.dom.Element
 
 private const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
@@ -27,12 +34,24 @@ private const val PREFERENCE_CATEGORY_TAG =
 
 private const val PATCHES_ENTRY_KEY = "gboard_patches_entry"
 private const val CUSTOM_ENTRY_KEY = "gboard_custom_settings_entry"
-private const val CUSTOM_ENTRY_TITLE = "Customization"
+private const val CUSTOM_ENTRY_TITLE = "Tweaks"
 private const val CUSTOM_OPEN_ACTION = "com.custom.gboard.OPEN_CUSTOMIZATION"
+
+private const val UNDO_MAX_CHUNK_FLAG_NAME = "undo_max_chunk"
 
 private val GBOARD_SETTINGS_XML_PATHS = listOf(
     "res/xml/settings.xml",
     "res/xml/settings_legacy.xml",
+)
+
+private val customSettingsStartInputViewFingerprint = Fingerprint(
+    name = "onStartInputView",
+    returnType = "V",
+    parameters = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
+)
+
+private val undoMaxChunkFlagFingerprint = Fingerprint(
+    strings = listOf(UNDO_MAX_CHUNK_FLAG_NAME),
 )
 
 private val customSettingsRootEntryResourcePatch = resourcePatch {
@@ -108,17 +127,27 @@ private fun resolvePreferencesIcon(
             element.getAttribute("android:icon").isNotBlank()
     }
 
+    // Match Preferences by key, title, or simple fragment class name (avoiding ".preference." package paths).
     val byAttribute = headerPreferences.firstOrNull { element ->
-        element.getAttribute("android:key").contains("preference", ignoreCase = true) ||
-            element.getAttribute("android:title").contains("preference", ignoreCase = true) ||
-            element.getAttribute("android:fragment").contains("preference", ignoreCase = true)
+        val key = element.getAttribute("android:key")
+        val title = element.getAttribute("android:title")
+        val fragmentSimpleName = element.getAttribute("android:fragment").substringAfterLast('.')
+        val looksLikeLanguage = key.contains("language", ignoreCase = true) ||
+            title.contains("language", ignoreCase = true) ||
+            fragmentSimpleName.contains("language", ignoreCase = true)
+
+        !looksLikeLanguage && (
+            key.contains("preference", ignoreCase = true) ||
+                title.contains("preference", ignoreCase = true) ||
+                fragmentSimpleName.contains("preference", ignoreCase = true)
+            )
     }?.getAttribute("android:icon")?.takeIf { it.isNotBlank() }
 
     if (byAttribute != null) {
         return byAttribute
     }
 
-    // In Gboard's root settings.xml, Languages is index 0 and Preferences is index 1.
+    // In Gboard's root settings.xml, Languages is index 0 and Preferences (sliders) is index 1.
     val byPosition = headerPreferences.getOrNull(1)
         ?.getAttribute("android:icon")
         ?.takeIf { it.isNotBlank() }
@@ -164,11 +193,164 @@ private fun collectElements(root: Element): List<Element> {
 @Suppress("unused")
 val customSettingsPatch = bytecodePatch(
     name = "Customization Settings",
-    description = "Adds a native Customization settings page in Gboard Settings for all custom patches.",
+    description = "Adds a native Tweaks settings page in Gboard Settings for all custom patches.",
 ) {
     compatibleWith(Compatibility(name = "Gboard", packageName = GBOARD_PACKAGE))
     dependsOn(customSettingsRootEntryResourcePatch)
     extendWith("extensions/gboard-custom-actions.mpe")
+
+    execute {
+        // 1. Ensure CustomSettingsHelper initializes as soon as Gboard starts an input view.
+        runCatching {
+            customSettingsStartInputViewFingerprint.method.addInstructions(
+                0,
+                """
+                    invoke-static { p0 }, $CUSTOM_SETTINGS_HELPER->ensureInitialized(Landroid/content/Context;)V
+                """.trimIndent(),
+            )
+        }
+
+        // 2. Capture the undo_max_chunk Flag instance and dynamically override its getter when toggled on.
+        runCatching {
+            val initMethod = undoMaxChunkFlagFingerprint.method
+            val instructions = initMethod.implementation?.instructions ?: return@runCatching
+
+            val stringIndex = instructions.indexOfFirst { instruction ->
+                val ref = (instruction as? ReferenceInstruction)?.reference as? StringReference
+                ref?.string == UNDO_MAX_CHUNK_FLAG_NAME
+            }
+            if (stringIndex < 0) {
+                return@runCatching
+            }
+
+            // Locate the flag factory invocation right after "undo_max_chunk".
+            var invokeIndex = -1
+            var factoryRef: MethodReference? = null
+            val searchLimit = minOf(stringIndex + 10, instructions.size - 1)
+            for (i in (stringIndex + 1)..searchLimit) {
+                val ref = (instructions[i] as? ReferenceInstruction)?.reference as? MethodReference
+                if (ref != null &&
+                    ref.parameterTypes.size == 2 &&
+                    ref.parameterTypes[0] == "Ljava/lang/String;" &&
+                    ref.parameterTypes[1] == "J" &&
+                    ref.returnType.startsWith("L")
+                ) {
+                    invokeIndex = i
+                    factoryRef = ref
+                    break
+                }
+            }
+            if (invokeIndex < 0 || factoryRef == null || invokeIndex + 1 >= instructions.size) {
+                return@runCatching
+            }
+
+            val moveResult = instructions[invokeIndex + 1] as? OneRegisterInstruction ?: return@runCatching
+            val flagReg = moveResult.registerA
+
+            // Register the Flag object instance in CustomSettingsHelper.
+            initMethod.addInstructions(
+                invokeIndex + 2,
+                """
+                    invoke-static { v$flagReg }, $CUSTOM_SETTINGS_HELPER->registerUndoMaxChunkFlag(Ljava/lang/Object;)V
+                """.trimIndent(),
+            )
+
+            // Resolve the concrete Flag class and hook its 0-arg Object getter.
+            val flagReturnType = factoryRef.returnType
+            val concreteFlagTypes = mutableSetOf<String>()
+            val returnClassDef = runCatching { mutableClassDefBy(flagReturnType) }.getOrNull()
+            if (returnClassDef != null &&
+                (returnClassDef.accessFlags and (AccessFlags.INTERFACE.value or AccessFlags.ABSTRACT.value)) == 0
+            ) {
+                concreteFlagTypes.add(flagReturnType)
+            } else {
+                // Scan the factory method (and 1 level of helpers) for NEW_INSTANCE of a class implementing flagReturnType.
+                val visited = mutableSetOf<String>()
+                val queue = ArrayDeque<MethodReference>()
+                queue.add(factoryRef)
+
+                var depth = 0
+                while (queue.isNotEmpty() && depth <= 2 && concreteFlagTypes.isEmpty()) {
+                    val levelSize = queue.size
+                    repeat(levelSize) {
+                        val ref = queue.removeFirst()
+                        val key = "${ref.definingClass}->${ref.name}${ref.parameterTypes}"
+                        if (!visited.add(key)) return@repeat
+
+                        val ownerClass = runCatching { mutableClassDefBy(ref.definingClass) }.getOrNull()
+                            ?: return@repeat
+                        val targetMethod = ownerClass.methods.firstOrNull { m ->
+                            m.name == ref.name && m.parameterTypes == ref.parameterTypes
+                        } ?: return@repeat
+
+                        val body = targetMethod.implementation?.instructions ?: return@repeat
+                        for (inst in body) {
+                            when (inst.opcode) {
+                                Opcode.NEW_INSTANCE -> {
+                                    val typeRef = (inst as? ReferenceInstruction)?.reference as? TypeReference
+                                    val candidateType = typeRef?.type ?: continue
+                                    val candidateClass = runCatching { mutableClassDefBy(candidateType) }.getOrNull()
+                                        ?: continue
+                                    if (flagReturnType in candidateClass.interfaces ||
+                                        candidateClass.superclass == flagReturnType
+                                    ) {
+                                        concreteFlagTypes.add(candidateType)
+                                    }
+                                }
+                                Opcode.INVOKE_STATIC, Opcode.INVOKE_DIRECT, Opcode.INVOKE_VIRTUAL -> {
+                                    val nextRef = (inst as? ReferenceInstruction)?.reference as? MethodReference
+                                        ?: continue
+                                    if (nextRef.definingClass == factoryRef.definingClass ||
+                                        nextRef.returnType == flagReturnType
+                                    ) {
+                                        queue.add(nextRef)
+                                    }
+                                }
+                                else -> {}
+                            }
+                        }
+                    }
+                    depth++
+                }
+            }
+
+            // Hook the 0-arg ()Ljava/lang/Object; getter on each discovered concrete Flag class (or its superclass).
+            val hookedMethods = mutableSetOf<String>()
+            for (flagType in concreteFlagTypes) {
+                var currentType: String? = flagType
+                while (currentType != null && currentType != "Ljava/lang/Object;") {
+                    val cls = runCatching { mutableClassDefBy(currentType) }.getOrNull() ?: break
+                    val getter = cls.methods.firstOrNull { method ->
+                        (method.accessFlags and AccessFlags.STATIC.value) == 0 &&
+                            (method.accessFlags and AccessFlags.ABSTRACT.value) == 0 &&
+                            (method.accessFlags and AccessFlags.SYNTHETIC.value) == 0 &&
+                            method.parameterTypes.isEmpty() &&
+                            method.returnType == "Ljava/lang/Object;" &&
+                            method.name != "toString" &&
+                            method.name != "clone"
+                    }
+                    if (getter != null) {
+                        val impl = getter.implementation
+                        val methodKey = "${cls.type}->${getter.name}"
+                        if (impl != null && impl.registerCount >= 2 && hookedMethods.add(methodKey)) {
+                            getter.addInstructions(
+                                0,
+                                """
+                                    invoke-static { p0 }, $CUSTOM_SETTINGS_HELPER->getUndoMaxChunkOverride(Ljava/lang/Object;)Ljava/lang/Long;
+                                    move-result-object v0
+                                    if-eqz v0, :original_get
+                                    return-object v0
+                                    :original_get
+                                """.trimIndent(),
+                            )
+                        }
+                        break
+                    }
+                    currentType = cls.superclass
+                }
+            }
+        }
+    }
 
     finalize {
         runCatching { mutableClassDefBy(SETTINGS_ACTIVITY_CLASS) }.getOrNull()?.let { settingsClass ->
