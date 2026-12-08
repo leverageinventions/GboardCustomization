@@ -64,10 +64,9 @@ private val customSettingsRootEntryResourcePatch = resourcePatch {
                     customEntry.setAttribute("android:persistent", "false")
                     customEntry.setAttribute("android:selectable", "true")
 
-                    val starIcon = patchesEntry?.getAttribute("android:icon")?.takeIf { it.isNotBlank() }
-                        ?: rateUsPreference?.getAttribute("android:icon")?.takeIf { it.isNotBlank() }
-                    if (starIcon != null) {
-                        customEntry.setAttribute("android:icon", starIcon)
+                    val entryIcon = resolvePreferencesIcon(allElements, patchesEntry, rateUsPreference)
+                    if (entryIcon != null) {
+                        customEntry.setAttribute("android:icon", entryIcon)
                     }
 
                     val intentElement = doc.createElement("intent")
@@ -95,6 +94,41 @@ private val customSettingsRootEntryResourcePatch = resourcePatch {
             }
         }
     }
+}
+
+private fun resolvePreferencesIcon(
+    allElements: List<Element>,
+    patchesEntry: Element?,
+    rateUsPreference: Element?,
+): String? {
+    val headerPreferences = allElements.filter { element ->
+        element.tagName == HEADER_PREFERENCE_TAG &&
+            element.getAttribute("android:key") != PATCHES_ENTRY_KEY &&
+            element.getAttribute("android:key") != CUSTOM_ENTRY_KEY &&
+            element.getAttribute("android:icon").isNotBlank()
+    }
+
+    val byAttribute = headerPreferences.firstOrNull { element ->
+        element.getAttribute("android:key").contains("preference", ignoreCase = true) ||
+            element.getAttribute("android:title").contains("preference", ignoreCase = true) ||
+            element.getAttribute("android:fragment").contains("preference", ignoreCase = true)
+    }?.getAttribute("android:icon")?.takeIf { it.isNotBlank() }
+
+    if (byAttribute != null) {
+        return byAttribute
+    }
+
+    // In Gboard's root settings.xml, Languages is index 0 and Preferences is index 1.
+    val byPosition = headerPreferences.getOrNull(1)
+        ?.getAttribute("android:icon")
+        ?.takeIf { it.isNotBlank() }
+
+    if (byPosition != null) {
+        return byPosition
+    }
+
+    return patchesEntry?.getAttribute("android:icon")?.takeIf { it.isNotBlank() }
+        ?: rateUsPreference?.getAttribute("android:icon")?.takeIf { it.isNotBlank() }
 }
 
 private fun directChildElements(parent: Element): List<Element> {
