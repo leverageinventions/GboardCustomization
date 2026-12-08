@@ -19,7 +19,20 @@ private val favemojiStartInputViewFingerprint = Fingerprint(
     parameters = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
 )
 
-private val emojiSharesFingerprint = Fingerprint(
+// Targeted fingerprints for actual emoji_shares write methods (avoiding CREATE TABLE / SELECT matches).
+private val emojiSharesInsertFingerprint = Fingerprint(
+    strings = listOf(EMOJI_SHARES_TABLE, "INSERT"),
+)
+
+private val emojiSharesUpdateFingerprint = Fingerprint(
+    strings = listOf(EMOJI_SHARES_TABLE, "UPDATE"),
+)
+
+private val emojiSharesContentValuesFingerprint = Fingerprint(
+    strings = listOf(EMOJI_SHARES_TABLE, "last_event_millis", "shares"),
+)
+
+private val emojiSharesGenericFingerprint = Fingerprint(
     strings = listOf(EMOJI_SHARES_TABLE),
 )
 
@@ -42,10 +55,23 @@ val favemojiPatch = bytecodePatch(
             )
         }
 
-        // 2. Freeze new writes to the emoji_shares table while Favemoji is active.
-        runCatching {
-            val matchedClass = emojiSharesFingerprint.classDef
-            val daoClass = mutableClassDefBy(matchedClass.type)
+        // 2. Collect every class that performs writes to emoji_shares and freeze writes while Favemoji is active.
+        val candidateClassTypes = linkedSetOf<String>()
+        val writeFingerprints = listOf(
+            emojiSharesInsertFingerprint,
+            emojiSharesUpdateFingerprint,
+            emojiSharesContentValuesFingerprint,
+            emojiSharesGenericFingerprint,
+        )
+        for (fp in writeFingerprints) {
+            runCatching {
+                candidateClassTypes.add(fp.classDef.type)
+            }
+        }
+
+        val hookedMethods = mutableSetOf<String>()
+        for (classType in candidateClassTypes) {
+            val daoClass = runCatching { mutableClassDefBy(classType) }.getOrNull() ?: continue
 
             for (method in daoClass.methods) {
                 if (method.name == "<init>" || method.name == "<clinit>") {
@@ -69,13 +95,17 @@ val favemojiPatch = bytecodePatch(
                                 referencesTable = true
                             }
                             if (str.contains("CREATE TABLE", ignoreCase = true) ||
+                                str.contains("DROP TABLE", ignoreCase = true) ||
+                                str.contains("ALTER TABLE", ignoreCase = true) ||
                                 str.contains("SELECT ", ignoreCase = true)
                             ) {
                                 isSchemaOrReadOnly = true
                             }
                             if (str.contains("INSERT", ignoreCase = true) ||
                                 str.contains("UPDATE ", ignoreCase = true) ||
-                                str.contains("REPLACE ", ignoreCase = true)
+                                str.contains("REPLACE ", ignoreCase = true) ||
+                                str == "last_event_millis" ||
+                                str == "shares"
                             ) {
                                 isWriteOperation = true
                             }
@@ -101,7 +131,12 @@ val favemojiPatch = bytecodePatch(
                     continue
                 }
 
-                // Calculate parameter register count to make sure v0 (or v0..v1) never aliases parameters.
+                val methodKey = "${daoClass.type}->${method.name}${method.parameterTypes}"
+                if (!hookedMethods.add(methodKey)) {
+                    continue
+                }
+
+                // Calculate parameter register count to ensure v0 (or v0..v1) never aliases parameters.
                 val isStatic = (method.accessFlags and AccessFlags.STATIC.value) != 0
                 var paramRegs = if (isStatic) 0 else 1
                 for (param in method.parameterTypes) {
