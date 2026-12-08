@@ -8,6 +8,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -16,7 +17,6 @@ import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.content.res.ColorStateList;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.os.Handler;
@@ -564,7 +564,7 @@ public final class CustomSettingsHelper {
             {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeJoin(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
                 paint.setStrokeWidth(getResources().getDisplayMetrics().density * 1.8f);
             }
 
@@ -672,7 +672,7 @@ public final class CustomSettingsHelper {
             {
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeCap(Paint.Cap.ROUND);
-                paint.setStrokeJoin(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
                 paint.setStrokeWidth(getResources().getDisplayMetrics().density * 2.0f);
             }
 
