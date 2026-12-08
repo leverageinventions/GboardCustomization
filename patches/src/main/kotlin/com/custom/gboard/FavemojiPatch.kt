@@ -119,7 +119,10 @@ val favemojiPatch = bytecodePatch(
                                 methodName == "replaceOrThrow" ||
                                 methodName == "update" ||
                                 methodName == "updateWithOnConflict" ||
-                                methodName == "execSQL"
+                                methodName == "execSQL" ||
+                                methodName == "executeInsert" ||
+                                methodName == "executeUpdateDelete" ||
+                                methodName == "execute"
                             ) {
                                 isWriteOperation = true
                             }
