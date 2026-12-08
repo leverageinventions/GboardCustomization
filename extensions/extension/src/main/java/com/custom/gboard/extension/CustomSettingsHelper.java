@@ -51,6 +51,8 @@ public final class CustomSettingsHelper {
 
     private static final String PREFS_NAME = "gboard_customization_prefs";
     private static final String KEY_SNIPPET_PREFIX = "digit_snippet_";
+    private static final String KEY_FAVEMOJI_ENABLED = "favemoji_enabled";
+    private static final String KEY_FAVEMOJI_LIST = "favemoji_list";
     private static final String KEY_HIDE_UNDO_SUGGESTIONS = "hide_undo_suggestions";
     private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
 
@@ -70,6 +72,9 @@ public final class CustomSettingsHelper {
     private static volatile boolean cacheLoaded = false;
 
     private static final String[] cachedSnippets = new String[10];
+    private static volatile boolean cachedFavemojiEnabled = false;
+    private static volatile String cachedFavemojiList = "";
+    private static volatile boolean cachedFavemojiActive = false;
     private static volatile boolean cachedHideUndoSuggestions = false;
     private static volatile String cachedGeminiApiKey = "";
 
@@ -113,6 +118,11 @@ public final class CustomSettingsHelper {
             String value = prefs.getString(KEY_SNIPPET_PREFIX + i, "");
             cachedSnippets[i] = value != null ? value : "";
         }
+        cachedFavemojiEnabled = prefs.getBoolean(KEY_FAVEMOJI_ENABLED, false);
+        String favList = prefs.getString(KEY_FAVEMOJI_LIST, "");
+        cachedFavemojiList = favList != null ? favList : "";
+        cachedFavemojiActive = cachedFavemojiEnabled && !cachedFavemojiList.trim().isEmpty();
+
         cachedHideUndoSuggestions = prefs.getBoolean(KEY_HIDE_UNDO_SUGGESTIONS, false);
         String apiKey = prefs.getString(KEY_GEMINI_API_KEY, "");
         cachedGeminiApiKey = apiKey != null ? apiKey : "";
@@ -128,6 +138,27 @@ public final class CustomSettingsHelper {
         }
         String value = cachedSnippets[digit];
         return value != null ? value : "";
+    }
+
+    public static boolean isFavemojiEnabled() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedFavemojiEnabled;
+    }
+
+    public static String getFavemojiList() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedFavemojiList != null ? cachedFavemojiList : "";
+    }
+
+    public static boolean isFavemojiActive() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedFavemojiActive;
     }
 
     public static boolean isHideUndoSuggestionsEnabled() {
@@ -160,6 +191,8 @@ public final class CustomSettingsHelper {
     private static synchronized void saveAll(
             Context context,
             String[] snippets,
+            boolean favemojiEnabled,
+            String favemojiList,
             boolean hideUndoSuggestions,
             String apiKey) {
         if (context == null) {
@@ -180,6 +213,14 @@ public final class CustomSettingsHelper {
             cachedSnippets[i] = value;
             editor.putString(KEY_SNIPPET_PREFIX + i, value);
         }
+
+        String safeFavemojis = favemojiList != null ? favemojiList : "";
+        cachedFavemojiEnabled = favemojiEnabled;
+        cachedFavemojiList = safeFavemojis;
+        cachedFavemojiActive = favemojiEnabled && !safeFavemojis.trim().isEmpty();
+        editor.putBoolean(KEY_FAVEMOJI_ENABLED, favemojiEnabled);
+        editor.putString(KEY_FAVEMOJI_LIST, safeFavemojis);
+
         cachedHideUndoSuggestions = hideUndoSuggestions;
         editor.putBoolean(KEY_HIDE_UNDO_SUGGESTIONS, hideUndoSuggestions);
 
@@ -188,6 +229,10 @@ public final class CustomSettingsHelper {
         editor.putString(KEY_GEMINI_API_KEY, safeKey);
         editor.apply();
         cacheLoaded = true;
+
+        if (cachedFavemojiActive) {
+            FavemojiHelper.syncFavoritesToDatabase(app, true, safeFavemojis);
+        }
     }
 
     /**************************************************************************
@@ -339,13 +384,81 @@ public final class CustomSettingsHelper {
         content.addView(snippetsCard);
 
         // =====================================================================
-        // Section 2: Advanced Settings (Undo/Redo Switch + Gemini API Key)
+        // Section 2: Favemoji Settings (Enabled Toggle + Favorite Emojis)
+        // =====================================================================
+        content.addView(createExternalSectionSubtitle(activity, "Favemoji Settings", sectionSubtitleColor, true));
+
+        LinearLayout favemojiCard = createSectionCard(activity, cardBg);
+
+        // --- Item 2.1: Enabled switch ---
+        LinearLayout favEnabledRow = new LinearLayout(activity);
+        favEnabledRow.setOrientation(LinearLayout.HORIZONTAL);
+        favEnabledRow.setGravity(Gravity.CENTER_VERTICAL);
+        favEnabledRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout favEnabledTextCol = new LinearLayout(activity);
+        favEnabledTextCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams favEnabledTextParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        favEnabledTextParams.rightMargin = dp(activity, 14);
+        favEnabledTextCol.setLayoutParams(favEnabledTextParams);
+        favEnabledTextCol.addView(createItemTitle(activity, "Enabled", primaryText));
+        favEnabledTextCol.addView(createHelperText(
+                activity,
+                "Pin your emojis in Recents in exact order and freeze automatic reordering.",
+                helperText));
+        favEnabledRow.addView(favEnabledTextCol);
+
+        final Material3SwitchView favemojiSwitch = new Material3SwitchView(activity, dark, accentColor);
+        favemojiSwitch.setChecked(isFavemojiEnabled(), false);
+        favEnabledRow.addView(favemojiSwitch);
+
+        favEnabledRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                favemojiSwitch.toggle();
+            }
+        });
+        favemojiCard.addView(favEnabledRow);
+
+        // Subtle divider between Enabled toggle and Favorite Emojis input.
+        favemojiCard.addView(createInnerDivider(activity, dividerColor));
+
+        // --- Item 2.2: Favorite Emojis list ---
+        favemojiCard.addView(createItemTitle(activity, "Favorite Emojis", primaryText));
+        favemojiCard.addView(createHelperText(
+                activity,
+                "Enter emojis in the exact order to display in Recents. Tap Save Changes and Reload to apply.",
+                helperText));
+
+        final EditText favemojiInput = createStyledInput(
+                activity,
+                getFavemojiList(),
+                "😂❤️🔥👍🙏",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                primaryText,
+                helperText,
+                inputBg);
+        favemojiInput.setMaxLines(4);
+        LinearLayout.LayoutParams favInputParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        favInputParams.topMargin = dp(activity, 12);
+        favemojiInput.setLayoutParams(favInputParams);
+        favemojiCard.addView(favemojiInput);
+
+        content.addView(favemojiCard);
+
+        // =====================================================================
+        // Section 3: Advanced Settings (Undo/Redo Switch + Gemini API Key)
         // =====================================================================
         content.addView(createExternalSectionSubtitle(activity, "Advanced Settings", sectionSubtitleColor, true));
 
         LinearLayout advancedCard = createSectionCard(activity, cardBg);
 
-        // --- Item 2.1: Hide Undo/Redo suggestions toggle ---
+        // --- Item 3.1: Hide Undo/Redo suggestions toggle ---
         LinearLayout undoRow = new LinearLayout(activity);
         undoRow.setOrientation(LinearLayout.HORIZONTAL);
         undoRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -379,17 +492,9 @@ public final class CustomSettingsHelper {
         advancedCard.addView(undoRow);
 
         // Subtle divider between Undo/Redo switch and Gemini API Key inside the same card.
-        View innerDivider = new View(activity);
-        innerDivider.setBackgroundColor(dividerColor);
-        LinearLayout.LayoutParams dividerParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(activity, 1));
-        dividerParams.topMargin = dp(activity, 16);
-        dividerParams.bottomMargin = dp(activity, 16);
-        innerDivider.setLayoutParams(dividerParams);
-        advancedCard.addView(innerDivider);
+        advancedCard.addView(createInnerDivider(activity, dividerColor));
 
-        // --- Item 2.2: Gemini API Key ---
+        // --- Item 3.2: Gemini API Key ---
         advancedCard.addView(createItemTitle(activity, "Gemini API Key", primaryText));
         advancedCard.addView(createHelperText(
                 activity,
@@ -448,9 +553,9 @@ public final class CustomSettingsHelper {
         content.addView(advancedCard);
 
         // =====================================================================
-        // Section 3: Backup (Save + Export/Import JSON)
+        // Section 4: Backup & Restore (Save + Export/Import JSON)
         // =====================================================================
-        content.addView(createExternalSectionSubtitle(activity, "Backup", sectionSubtitleColor, true));
+        content.addView(createExternalSectionSubtitle(activity, "Backup & Restore", sectionSubtitleColor, true));
 
         LinearLayout backupCard = createSectionCard(activity, cardBg);
 
@@ -470,7 +575,13 @@ public final class CustomSettingsHelper {
                 for (int i = 0; i < 10; i++) {
                     updated[i] = snippetInputs[i].getText().toString();
                 }
-                saveAll(activity, updated, undoSwitch.isChecked(), apiKeyInput.getText().toString());
+                saveAll(
+                        activity,
+                        updated,
+                        favemojiSwitch.isChecked(),
+                        favemojiInput.getText().toString(),
+                        undoSwitch.isChecked(),
+                        apiKeyInput.getText().toString());
                 Toast.makeText(
                         activity,
                         "Saved. Tap Reload (top-right) to apply.",
@@ -494,7 +605,13 @@ public final class CustomSettingsHelper {
         exportButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                exportConfigToClipboard(activity, snippetInputs, undoSwitch, apiKeyInput);
+                exportConfigToClipboard(
+                        activity,
+                        snippetInputs,
+                        favemojiSwitch,
+                        favemojiInput,
+                        undoSwitch,
+                        apiKeyInput);
             }
         });
         backupRow.addView(exportButton);
@@ -508,7 +625,13 @@ public final class CustomSettingsHelper {
         importButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                importConfigFromClipboard(activity, snippetInputs, undoSwitch, apiKeyInput);
+                importConfigFromClipboard(
+                        activity,
+                        snippetInputs,
+                        favemojiSwitch,
+                        favemojiInput,
+                        undoSwitch,
+                        apiKeyInput);
             }
         });
         backupRow.addView(importButton);
@@ -845,6 +968,8 @@ public final class CustomSettingsHelper {
     private static void exportConfigToClipboard(
             Context context,
             EditText[] snippetInputs,
+            Material3SwitchView favemojiSwitch,
+            EditText favemojiInput,
             Material3SwitchView undoSwitch,
             EditText apiKeyInput) {
         try {
@@ -857,6 +982,8 @@ public final class CustomSettingsHelper {
                 }
             }
             root.put("snippets", snippetsObj);
+            root.put("favemojiEnabled", favemojiSwitch.isChecked());
+            root.put("favemojiList", favemojiInput.getText().toString());
             root.put("hideUndoSuggestions", undoSwitch.isChecked());
             root.put("geminiApiKey", apiKeyInput.getText().toString().trim());
 
@@ -875,6 +1002,8 @@ public final class CustomSettingsHelper {
     private static void importConfigFromClipboard(
             Context context,
             EditText[] snippetInputs,
+            Material3SwitchView favemojiSwitch,
+            EditText favemojiInput,
             Material3SwitchView undoSwitch,
             EditText apiKeyInput) {
         try {
@@ -901,6 +1030,12 @@ public final class CustomSettingsHelper {
                 for (int i = 0; i < 10; i++) {
                     snippetInputs[i].setText(snippetsObj.optString(String.valueOf(i), ""));
                 }
+            }
+            if (root.has("favemojiEnabled")) {
+                favemojiSwitch.setChecked(root.optBoolean("favemojiEnabled", false), true);
+            }
+            if (root.has("favemojiList")) {
+                favemojiInput.setText(root.optString("favemojiList", ""));
             }
             if (root.has("hideUndoSuggestions")) {
                 undoSwitch.setChecked(root.optBoolean("hideUndoSuggestions", false), true);
@@ -936,6 +1071,18 @@ public final class CustomSettingsHelper {
         params.bottomMargin = dp(context, 10);
         view.setLayoutParams(params);
         return view;
+    }
+
+    private static View createInnerDivider(Context context, int dividerColor) {
+        View divider = new View(context);
+        divider.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(context, 1));
+        params.topMargin = dp(context, 16);
+        params.bottomMargin = dp(context, 16);
+        divider.setLayoutParams(params);
+        return divider;
     }
 
     private static LinearLayout createSectionCard(Context context, int bgColor) {
