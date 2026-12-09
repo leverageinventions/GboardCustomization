@@ -64,6 +64,7 @@ public final class CustomSettingsHelper {
             "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
 
     private static final Long ZERO_LONG = 0L;
+    private static final Integer ZERO_INT = 0;
 
     /**************************************************************************
      *                          IN-MEMORY CACHE                               *
@@ -81,7 +82,9 @@ public final class CustomSettingsHelper {
     private static volatile String cachedGeminiApiKey = "";
 
     private static volatile Object undoMaxChunkFlag = null;
+    private static volatile boolean undoMaxChunkIsInt = false;
     private static volatile Object emojiPickerColumnsFlag = null;
+    private static volatile boolean emojiPickerColumnsIsInt = false;
 
     private CustomSettingsHelper() {
     }
@@ -186,15 +189,31 @@ public final class CustomSettingsHelper {
         return cachedGeminiApiKey != null ? cachedGeminiApiKey : "";
     }
 
-    public static void registerUndoMaxChunkFlag(Object flag) {
+    public static void registerUndoMaxChunkFlagLong(Object flag) {
         if (flag != null) {
             undoMaxChunkFlag = flag;
+            undoMaxChunkIsInt = false;
         }
     }
 
-    public static void registerEmojiPickerColumnsFlag(Object flag) {
+    public static void registerUndoMaxChunkFlagInt(Object flag) {
+        if (flag != null) {
+            undoMaxChunkFlag = flag;
+            undoMaxChunkIsInt = true;
+        }
+    }
+
+    public static void registerEmojiPickerColumnsFlagLong(Object flag) {
         if (flag != null) {
             emojiPickerColumnsFlag = flag;
+            emojiPickerColumnsIsInt = false;
+        }
+    }
+
+    public static void registerEmojiPickerColumnsFlagInt(Object flag) {
+        if (flag != null) {
+            emojiPickerColumnsFlag = flag;
+            emojiPickerColumnsIsInt = true;
         }
     }
 
@@ -210,10 +229,12 @@ public final class CustomSettingsHelper {
             ensureInitializedFromActivityThread();
         }
         if (flag == undoMaxChunkFlag && cachedHideUndoSuggestions) {
-            return ZERO_LONG;
+            return undoMaxChunkIsInt ? (Object) ZERO_INT : (Object) ZERO_LONG;
         }
         if (flag == emojiPickerColumnsFlag && cachedEmojiPickerColumns > 0) {
-            return Long.valueOf(cachedEmojiPickerColumns);
+            return emojiPickerColumnsIsInt
+                    ? (Object) Integer.valueOf(cachedEmojiPickerColumns)
+                    : (Object) Long.valueOf(cachedEmojiPickerColumns);
         }
         return null;
     }
@@ -277,7 +298,7 @@ public final class CustomSettingsHelper {
         String safeKey = apiKey != null ? apiKey.trim() : "";
         cachedGeminiApiKey = safeKey;
         editor.putString(KEY_GEMINI_API_KEY, safeKey);
-        editor.apply();
+        editor.commit();
         cacheLoaded = true;
 
         return FavemojiHelper.syncFavoritesToDatabase(app, favemojiEnabled, safeFavemojis);
@@ -317,13 +338,13 @@ public final class CustomSettingsHelper {
         boolean dark = isDarkTheme(activity);
         int pageBg = dark ? 0xFF131316 : 0xFFEEEDF4;
         int cardBg = dark ? 0xFF1E1F24 : 0xFFFFFFFF;
-        int primaryText = dark ? 0xFFE4E2E9 : 0xFF1B1B1F;
-        int sectionSubtitleColor = dark ? 0xFFB8C7F8 : 0xFF415386;
-        int helperText = dark ? 0xFFA2A3AE : 0xFF46464F;
-        int accentColor = dark ? 0xFFB8C7F8 : 0xFF415386;
-        int primaryButtonText = dark ? 0xFF14234A : 0xFFFFFFFF;
-        int tonalButtonBg = dark ? 0xFF2D3448 : 0xFFDCE3FC;
-        int tonalButtonText = dark ? 0xFFDCE3FC : 0xFF1B2B52;
+        int primaryText = dark ? 0xFFE4E2E9 : 0xFF1A1B20;
+        int sectionSubtitleColor = dark ? 0xFFB8C7F8 : 0xFF475D92;
+        int helperText = dark ? 0xFFA2A3AE : 0xFF44464F;
+        int hintText = dark ? 0xFF6F717A : 0xFFB7B7BD;
+        int accentColor = dark ? 0xFFB8C7F8 : 0xFF475D92;
+        int tonalButtonBg = dark ? 0xFF2D3448 : 0xFFDCE2F9;
+        int tonalButtonText = dark ? 0xFFDCE2F9 : 0xFF475D92;
         int inputBg = dark ? 0xFF282930 : 0xFFEEEDF4;
         int dividerColor = dark ? 0xFF2D2F36 : 0xFFEEEDF4;
         int rippleColor = dark ? 0x33FFFFFF : 0x1F000000;
@@ -359,7 +380,8 @@ public final class CustomSettingsHelper {
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
         toolbar.addView(spacer);
 
-        View reloadButton = buildReloadButton(activity, accentColor, rippleColor);
+        final Runnable[] onReloadSaveAction = new Runnable[1];
+        View reloadButton = buildReloadButton(activity, accentColor, rippleColor, onReloadSaveAction);
         toolbar.addView(reloadButton);
 
         root.addView(toolbar);
@@ -402,7 +424,7 @@ public final class CustomSettingsHelper {
         snippetsCard.addView(createItemTitle(activity, "Number Key Snippets (0-9)", primaryText));
         snippetsCard.addView(createHelperText(
                 activity,
-                "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload after saving.",
+                "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload (top-right) to apply.",
                 helperText));
 
         final EditText[] snippetInputs = new EditText[10];
@@ -435,7 +457,7 @@ public final class CustomSettingsHelper {
                     "Snippet for key " + i,
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
                     primaryText,
-                    helperText,
+                    hintText,
                     inputBg);
             input.setMaxLines(4);
             input.setLayoutParams(new LinearLayout.LayoutParams(
@@ -517,7 +539,7 @@ public final class CustomSettingsHelper {
                 "Default",
                 InputType.TYPE_CLASS_NUMBER,
                 primaryText,
-                helperText,
+                hintText,
                 inputBg);
         emojiColumnsInput.setSingleLine(true);
         emojiColumnsInput.setGravity(Gravity.CENTER);
@@ -533,7 +555,7 @@ public final class CustomSettingsHelper {
         favemojiCard.addView(createItemTitle(activity, "Favorite Emojis", primaryText));
         favemojiCard.addView(createHelperText(
                 activity,
-                "Enter emojis in the exact order to display in Recents. Tap Save Changes and Reload to apply.",
+                "Enter emojis in the exact order to display in Recents. Tap Reload (top-right) to apply.",
                 helperText));
 
         final EditText favemojiInput = createStyledInput(
@@ -542,7 +564,7 @@ public final class CustomSettingsHelper {
                 "",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
                 primaryText,
-                helperText,
+                hintText,
                 inputBg);
         favemojiInput.setMinLines(4);
         favemojiInput.setMaxLines(6);
@@ -628,7 +650,7 @@ public final class CustomSettingsHelper {
                 "AIza...",
                 maskedInputType,
                 primaryText,
-                helperText,
+                hintText,
                 inputBg);
         apiKeyInput.setSingleLine(true);
         apiKeyInput.setLayoutParams(new LinearLayout.LayoutParams(
@@ -659,25 +681,10 @@ public final class CustomSettingsHelper {
         advancedCard.addView(apiRow);
         content.addView(advancedCard);
 
-        // =====================================================================
-        // Section 4: Backup & Restore (Save + Export/Import JSON)
-        // =====================================================================
-        content.addView(createExternalSectionSubtitle(activity, "Backup & Restore", sectionSubtitleColor, true));
-
-        LinearLayout backupCard = createSectionCard(activity, cardBg);
-
-        Button saveButton = createPillButton(
-                activity,
-                "Save Changes",
-                accentColor,
-                primaryButtonText,
-                rippleColor);
-        saveButton.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        saveButton.setOnClickListener(new View.OnClickListener() {
+        // Wire top-right Reload button to synchronously save all settings before restarting Gboard.
+        onReloadSaveAction[0] = new Runnable() {
             @Override
-            public void onClick(View v) {
+            public void run() {
                 String[] updated = new String[10];
                 for (int i = 0; i < 10; i++) {
                     updated[i] = snippetInputs[i].getText().toString();
@@ -693,22 +700,23 @@ public final class CustomSettingsHelper {
                 if (syncError != null) {
                     Toast.makeText(activity, syncError, Toast.LENGTH_LONG).show();
                 } else {
-                    Toast.makeText(
-                            activity,
-                            "Saved. Tap Reload (top-right) to apply.",
-                            Toast.LENGTH_SHORT).show();
+                    Toast.makeText(activity, "Saved. Reloading Gboard...", Toast.LENGTH_SHORT).show();
                 }
             }
-        });
-        backupCard.addView(saveButton);
+        };
+
+        // =====================================================================
+        // Section 4: Backup & Restore (Export/Import JSON)
+        // =====================================================================
+        content.addView(createExternalSectionSubtitle(activity, "Backup & Restore", sectionSubtitleColor, true));
+
+        LinearLayout backupCard = createSectionCard(activity, cardBg);
 
         LinearLayout backupRow = new LinearLayout(activity);
         backupRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams backupRowParams = new LinearLayout.LayoutParams(
+        backupRow.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        backupRowParams.topMargin = dp(activity, 10);
-        backupRow.setLayoutParams(backupRowParams);
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Button exportButton = createPillButton(
                 activity, "Export JSON", tonalButtonBg, tonalButtonText, rippleColor);
@@ -822,9 +830,9 @@ public final class CustomSettingsHelper {
             super(context);
             this.trackOnColor = accentColor;
             this.trackOffColor = dark ? 0xFF2D2F36 : 0xFFE6E5EE;
-            this.trackOffStrokeColor = dark ? 0xFF8E9099 : 0xFF767680;
+            this.trackOffStrokeColor = dark ? 0xFF8E9099 : 0xFF757780;
             this.thumbOnColor = dark ? 0xFF14234A : 0xFFFFFFFF;
-            this.thumbOffColor = dark ? 0xFF8E9099 : 0xFF767680;
+            this.thumbOffColor = dark ? 0xFF8E9099 : 0xFF757780;
 
             trackFillPaint.setStyle(Paint.Style.FILL);
             trackStrokePaint.setStyle(Paint.Style.STROKE);
@@ -927,7 +935,8 @@ public final class CustomSettingsHelper {
     private static View buildReloadButton(
             final Activity activity,
             final int iconColor,
-            int rippleColor) {
+            int rippleColor,
+            final Runnable[] onBeforeRestart) {
         FrameLayout container = new FrameLayout(activity);
         container.setLayoutParams(new LinearLayout.LayoutParams(dp(activity, 48), dp(activity, 48)));
 
@@ -984,6 +993,9 @@ public final class CustomSettingsHelper {
         iconView.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (onBeforeRestart != null && onBeforeRestart.length > 0 && onBeforeRestart[0] != null) {
+                    onBeforeRestart[0].run();
+                }
                 requestGboardRestart(activity, iconView);
             }
         });
@@ -1164,7 +1176,7 @@ public final class CustomSettingsHelper {
             if (root.has("geminiApiKey")) {
                 apiKeyInput.setText(root.optString("geminiApiKey", ""));
             }
-            Toast.makeText(context, "Imported. Tap Save Changes to apply.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(context, "Imported. Tap Reload (top-right) to apply.", Toast.LENGTH_SHORT).show();
         } catch (Throwable ignored) {
             Toast.makeText(context, "Clipboard does not contain valid JSON.", Toast.LENGTH_SHORT).show();
         }
@@ -1182,7 +1194,7 @@ public final class CustomSettingsHelper {
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTypeface(Typeface.DEFAULT);
         view.setTextColor(color);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1319,4 +1331,4 @@ public final class CustomSettingsHelper {
     private static int dp(Context context, int value) {
         return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
-    }
+}
