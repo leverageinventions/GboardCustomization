@@ -197,7 +197,7 @@ private fun collectElements(root: Element): List<Element> {
     return result
 }
 
-private fun BytecodePatchContext.registerAndHookLongFlag(
+private fun BytecodePatchContext.registerAndHookNumericFlag(
     fingerprint: Fingerprint,
     flagName: String,
     registerHelperMethod: String,
@@ -215,20 +215,22 @@ private fun BytecodePatchContext.registerAndHookLongFlag(
             return@runCatching
         }
 
-        // Locate the flag factory invocation right after the flag name literal.
+        // Locate the flag factory invocation right after the flag name literal (supports 2+ args, J or I).
         var invokeIndex = -1
         var factoryRef: MethodReference? = null
-        val searchLimit = minOf(stringIndex + 10, instructions.size - 1)
+        var isIntFlag = false
+        val searchLimit = minOf(stringIndex + 15, instructions.size - 1)
         for (i in (stringIndex + 1)..searchLimit) {
             val ref = (instructions[i] as? ReferenceInstruction)?.reference as? MethodReference
             if (ref != null &&
-                ref.parameterTypes.size == 2 &&
-                ref.parameterTypes[0] == "Ljava/lang/String;" &&
-                ref.parameterTypes[1] == "J" &&
-                ref.returnType.startsWith("L")
+                ref.returnType.startsWith("L") &&
+                ref.returnType != "Ljava/lang/String;" &&
+                ref.parameterTypes.contains("Ljava/lang/String;") &&
+                (ref.parameterTypes.contains("J") || ref.parameterTypes.contains("I"))
             ) {
                 invokeIndex = i
                 factoryRef = ref
+                isIntFlag = ref.parameterTypes.contains("I") && !ref.parameterTypes.contains("J")
                 break
             }
         }
@@ -238,12 +240,13 @@ private fun BytecodePatchContext.registerAndHookLongFlag(
 
         val moveResult = instructions[invokeIndex + 1] as? OneRegisterInstruction ?: return@runCatching
         val flagReg = moveResult.registerA
+        val resolvedHelperMethod = if (isIntFlag) "${registerHelperMethod}Int" else "${registerHelperMethod}Long"
 
-        // Register the Flag object instance in CustomSettingsHelper.
+        // Register the Flag object instance without touching any other register in <clinit>.
         initMethod.addInstructions(
             invokeIndex + 2,
             """
-                invoke-static { v$flagReg }, $CUSTOM_SETTINGS_HELPER->$registerHelperMethod(Ljava/lang/Object;)V
+                invoke-static { v$flagReg }, $CUSTOM_SETTINGS_HELPER->$resolvedHelperMethod(Ljava/lang/Object;)V
             """.trimIndent(),
         )
 
@@ -362,13 +365,13 @@ val customSettingsPatch = bytecodePatch(
 
         // 2. Register dynamic Flag overrides for undo_max_chunk and emoji_picker_columns.
         val hookedGetterMethods = mutableSetOf<String>()
-        registerAndHookLongFlag(
+        registerAndHookNumericFlag(
             fingerprint = undoMaxChunkFlagFingerprint,
             flagName = UNDO_MAX_CHUNK_FLAG_NAME,
             registerHelperMethod = "registerUndoMaxChunkFlag",
             hookedGetterMethods = hookedGetterMethods,
         )
-        registerAndHookLongFlag(
+        registerAndHookNumericFlag(
             fingerprint = emojiPickerColumnsFlagFingerprint,
             flagName = EMOJI_PICKER_COLUMNS_FLAG_NAME,
             registerHelperMethod = "registerEmojiPickerColumnsFlag",
