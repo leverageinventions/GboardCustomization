@@ -63,6 +63,8 @@ public final class CustomSettingsHelper {
 
     private static final String RESTART_GUARD_CLASS =
             "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
+    private static final String GBOARD_SETTINGS_ACTIVITY_CLASS =
+            "com.google.android.apps.inputmethod.latin.preference.SettingsActivity";
 
     private static final String FLAG_UNDO_MAX_CHUNK = "undo_max_chunk";
     private static final String FLAG_EMOJI_PICKER_COLUMNS = "emoji_picker_columns";
@@ -1042,14 +1044,31 @@ public final class CustomSettingsHelper {
             @Override
             public void run() {
                 try {
-                    ComponentName component = new ComponentName(app, activity.getClass());
-                    Intent restartIntent = Intent.makeRestartActivityTask(component);
-                    restartIntent.setAction(ACTION_OPEN_CUSTOMIZATION);
-                    restartIntent.setPackage(app.getPackageName());
-                    app.startActivity(restartIntent);
+                    Intent rootIntent = new Intent();
+                    rootIntent.setComponent(
+                            new ComponentName(app, GBOARD_SETTINGS_ACTIVITY_CLASS));
+                    rootIntent.setPackage(app.getPackageName());
+                    rootIntent.addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+
+                    Intent tweaksIntent = new Intent(ACTION_OPEN_CUSTOMIZATION);
+                    tweaksIntent.setClass(app, activity.getClass());
+                    tweaksIntent.setPackage(app.getPackageName());
+
+                    activity.startActivities(new Intent[] { rootIntent, tweaksIntent });
+                    activity.finishAffinity();
                     System.exit(0);
-                } catch (Throwable ignored) {
-                    Toast.makeText(app, "Restart failed.", Toast.LENGTH_SHORT).show();
+                } catch (Throwable primaryError) {
+                    try {
+                        ComponentName component = new ComponentName(app, activity.getClass());
+                        Intent fallbackIntent = Intent.makeRestartActivityTask(component);
+                        fallbackIntent.setAction(ACTION_OPEN_CUSTOMIZATION);
+                        fallbackIntent.setPackage(app.getPackageName());
+                        app.startActivity(fallbackIntent);
+                        System.exit(0);
+                    } catch (Throwable ignored) {
+                        Toast.makeText(app, "Restart failed.", Toast.LENGTH_SHORT).show();
+                    }
                 }
             }
         }, RESTART_DELAY_MS);
