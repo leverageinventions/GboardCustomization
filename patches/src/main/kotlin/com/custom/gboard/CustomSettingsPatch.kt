@@ -6,8 +6,16 @@ import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.patch.resourcePatch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
+import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
+import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
+import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
+import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import com.android.tools.smali.dexlib2.iface.reference.StringReference
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import org.w3c.dom.Element
 
 private const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
@@ -183,13 +191,38 @@ private fun collectElements(root: Element): List<Element> {
     return result
 }
 
+private const val CUSTOM_EXTENSION_PACKAGE_PREFIX = "Lcom/custom/gboard/"
+private const val ORIGINAL_FLAG_GETTER_NAME = "morpheOriginalFlagGet"
+
+private val KNOWN_FLAG_ANCHORS = setOf(
+    "undo_max_chunk",
+    "emoji_picker_columns",
+    "enable_grammar_checker",
+    "text_clip_item_char_limit",
+    "enable_close_proactive_suggestions_access_point",
+)
+
+private val EXCLUDED_OBJECT_METHOD_NAMES = setOf(
+    "toString",
+    "clone",
+    "getClass",
+    ORIGINAL_FLAG_GETTER_NAME,
+)
+
+private val FRAMEWORK_TYPE_PREFIXES = listOf(
+    "Ljava/",
+    "Landroid/",
+    "Landroidx/",
+    "Lkotlin/",
+    "Lkotlinx/",
+)
+
 /**
  * Hooks Jason's flag-family runtime delegates (String flagName, Object stockResult) -> Object.
- * This runs in the exact same flag getter chain as Gboard Patches without touching the obfuscated
- * Flag getter directly, avoiding conflicts with GboardFlagFamilyComposer's strict preflight checks
- * and staying compatible across Gboard versions.
+ * Returns the number of hooked delegate methods. When non-zero, Gboard's obfuscated Flag class
+ * is left untouched to preserve full compatibility with GboardFlagFamilyComposer's preflight.
  */
-private fun BytecodePatchContext.hookJasonFlagRuntimeDelegates() {
+private fun BytecodePatchContext.hookJasonFlagRuntimeDelegates(): Int {
     val targetClassTypes = mutableListOf<String>()
     classDefForEach { cls ->
         if (cls.type.startsWith(JASON_EXTENSION_PACKAGE_PREFIX)) {
@@ -206,6 +239,7 @@ private fun BytecodePatchContext.hookJasonFlagRuntimeDelegates() {
         }
     }
 
+    var hookedCount = 0
     for (classType in targetClassTypes) {
         val mutableClass = runCatching { mutableClassDefBy(classType) }.getOrNull() ?: continue
         for (method in mutableClass.methods) {
@@ -228,9 +262,214 @@ private fun BytecodePatchContext.hookJasonFlagRuntimeDelegates() {
                         move-result-object p1
                     """.trimIndent(),
                 )
+                hookedCount++
             }
         }
     }
+    return hookedCount
+}
+
+/**
+ * Standalone fallback invoked only when no Jason flag-family delegates are present.
+ * Dynamically locates Gboard's concrete Flag implementation by tracing factory calls from
+ * known un-obfuscated flag name literals and wraps its value getter without clobbering p0.
+ */
+private fun BytecodePatchContext.hookDynamicFlagGetterFallback() {
+    val candidateFlagTypes = linkedSetOf<String>()
+
+    // 1. Trace return types of flag factory methods invoked right after known flag name literals.
+    classDefForEach { cls ->
+        if (cls.type.startsWith(JASON_EXTENSION_PACKAGE_PREFIX) ||
+            cls.type.startsWith(CUSTOM_EXTENSION_PACKAGE_PREFIX)
+        ) {
+            return@classDefForEach
+        }
+        for (method in cls.methods) {
+            val instructions = method.implementation?.instructions?.toList() ?: continue
+            for (index in instructions.indices) {
+                val insn = instructions[index]
+                if (insn.opcode != Opcode.CONST_STRING && insn.opcode != Opcode.CONST_STRING_JUMBO) {
+                    continue
+                }
+                val literal = ((insn as? ReferenceInstruction)?.reference as? StringReference)?.string
+                    ?: continue
+                if (literal !in KNOWN_FLAG_ANCHORS) {
+                    continue
+                }
+                val windowEnd = minOf(instructions.size - 1, index + 8)
+                for (probe in (index + 1)..windowEnd) {
+                    val ref = (instructions[probe] as? ReferenceInstruction)?.reference as? MethodReference
+                        ?: continue
+                    if ("Ljava/lang/String;" !in ref.parameterTypes) {
+                        continue
+                    }
+                    val returnType = ref.returnType
+                    if (returnType.startsWith("L") &&
+                        returnType.endsWith(";") &&
+                        FRAMEWORK_TYPE_PREFIXES.none { returnType.startsWith(it) }
+                    ) {
+                        candidateFlagTypes.add(returnType)
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    if (candidateFlagTypes.isEmpty()) {
+        return
+    }
+
+    // 2. Expand abstract/interface hierarchy and collect getter names + concrete Flag classes.
+    val expandedFlagTypes = linkedSetOf<String>().apply { addAll(candidateFlagTypes) }
+    val interfaceGetterNames = linkedSetOf<String>()
+    val concreteFlagClassTypes = linkedSetOf<String>()
+    val invalidGetterFlags = AccessFlags.STATIC.value or
+        AccessFlags.ABSTRACT.value or
+        AccessFlags.NATIVE.value or
+        AccessFlags.SYNTHETIC.value or
+        AccessFlags.BRIDGE.value
+
+    classDefForEach { cls ->
+        val isInterfaceOrAbstract =
+            (cls.accessFlags and (AccessFlags.INTERFACE.value or AccessFlags.ABSTRACT.value)) != 0
+        if (isInterfaceOrAbstract && (
+                cls.type in expandedFlagTypes ||
+                    cls.superclass in expandedFlagTypes ||
+                    cls.interfaces.any { it in expandedFlagTypes }
+                )
+        ) {
+            expandedFlagTypes.add(cls.type)
+            for (method in cls.methods) {
+                if ((method.accessFlags and AccessFlags.STATIC.value) == 0 &&
+                    method.parameterTypes.isEmpty() &&
+                    method.returnType == "Ljava/lang/Object;" &&
+                    method.name !in EXCLUDED_OBJECT_METHOD_NAMES
+                ) {
+                    interfaceGetterNames.add(method.name)
+                }
+            }
+        }
+    }
+
+    classDefForEach { cls ->
+        val isInterfaceOrAbstract =
+            (cls.accessFlags and (AccessFlags.INTERFACE.value or AccessFlags.ABSTRACT.value)) != 0
+        if (isInterfaceOrAbstract) {
+            return@classDefForEach
+        }
+
+        val matchesHierarchy = cls.type in expandedFlagTypes ||
+            cls.superclass in expandedFlagTypes ||
+            cls.interfaces.any { it in expandedFlagTypes }
+        if (!matchesHierarchy) {
+            return@classDefForEach
+        }
+
+        val hasStringField = cls.fields.any { field ->
+            (field.accessFlags and AccessFlags.STATIC.value) == 0 &&
+                field.type == "Ljava/lang/String;"
+        }
+        val hasObjectGetter = cls.methods.any { method ->
+            (method.accessFlags and invalidGetterFlags) == 0 &&
+                method.parameterTypes.isEmpty() &&
+                method.returnType == "Ljava/lang/Object;" &&
+                method.name !in EXCLUDED_OBJECT_METHOD_NAMES
+        }
+        if (hasStringField && hasObjectGetter) {
+            concreteFlagClassTypes.add(cls.type)
+        }
+    }
+
+    // 3. Wrap the concrete Flag getter using a private rename delegate so p0 is always safe.
+    for (classType in concreteFlagClassTypes) {
+        val mutableClass = runCatching { mutableClassDefBy(classType) }.getOrNull() ?: continue
+        if (mutableClass.methods.any { it.name == ORIGINAL_FLAG_GETTER_NAME }) {
+            continue
+        }
+
+        val nameField = resolveFlagNameField(mutableClass) ?: continue
+        val getterCandidates = mutableClass.methods.filter { method ->
+            (method.accessFlags and invalidGetterFlags) == 0 &&
+                method.parameterTypes.isEmpty() &&
+                method.returnType == "Ljava/lang/Object;" &&
+                method.implementation != null &&
+                method.name !in EXCLUDED_OBJECT_METHOD_NAMES
+        }
+
+        val getterMethod = getterCandidates.firstOrNull { it.name in interfaceGetterNames }
+            ?: getterCandidates.singleOrNull()
+            ?: continue
+
+        val originalPrivateFlags = (
+            getterMethod.accessFlags and
+                (AccessFlags.PUBLIC.value or AccessFlags.PROTECTED.value).inv()
+            ) or AccessFlags.PRIVATE.value or AccessFlags.FINAL.value
+        val wrapperFlags = getterMethod.accessFlags and AccessFlags.SYNCHRONIZED.value.inv()
+
+        val originalDelegate = ImmutableMethod(
+            getterMethod.definingClass,
+            ORIGINAL_FLAG_GETTER_NAME,
+            getterMethod.parameters,
+            getterMethod.returnType,
+            originalPrivateFlags,
+            getterMethod.annotations,
+            getterMethod.hiddenApiRestrictions,
+            getterMethod.implementation,
+        ).toMutable()
+
+        val wrapperMethod = ImmutableMethod(
+            getterMethod.definingClass,
+            getterMethod.name,
+            emptyList(),
+            "Ljava/lang/Object;",
+            wrapperFlags,
+            null,
+            null,
+            MutableMethodImplementation(3),
+        ).toMutable().apply {
+            addInstructions(
+                0,
+                """
+                    invoke-direct { p0 }, ${mutableClass.type}->$ORIGINAL_FLAG_GETTER_NAME()Ljava/lang/Object;
+                    move-result-object v0
+                    iget-object v1, p0, ${mutableClass.type}->$nameField:Ljava/lang/String;
+                    invoke-static { v1, v0 }, $CUSTOM_SETTINGS_HELPER->applyFlagOverride(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;
+                    move-result-object v0
+                    return-object v0
+                """.trimIndent(),
+            )
+        }
+
+        if (mutableClass.methods.remove(getterMethod)) {
+            mutableClass.methods.add(originalDelegate)
+            mutableClass.methods.add(wrapperMethod)
+        }
+    }
+}
+
+private fun resolveFlagNameField(mutableClass: MutableClass): String? {
+    for (ctor in mutableClass.methods) {
+        if (ctor.name != "<init>" || "Ljava/lang/String;" !in ctor.parameterTypes) {
+            continue
+        }
+        val instructions = ctor.implementation?.instructions ?: continue
+        for (insn in instructions) {
+            if (insn.opcode != Opcode.IPUT_OBJECT) {
+                continue
+            }
+            val fieldRef = (insn as? ReferenceInstruction)?.reference as? FieldReference ?: continue
+            if (fieldRef.definingClass == mutableClass.type && fieldRef.type == "Ljava/lang/String;") {
+                return fieldRef.name
+            }
+        }
+    }
+
+    val stringFields = mutableClass.fields.filter { field ->
+        (field.accessFlags and AccessFlags.STATIC.value) == 0 &&
+            field.type == "Ljava/lang/String;"
+    }
+    return stringFields.singleOrNull()?.name
 }
 
 @Suppress("unused")
@@ -255,9 +494,12 @@ val customSettingsPatch = bytecodePatch(
     }
 
     finalize {
-        // 1. Attach custom flag overrides (undo_max_chunk, emoji_picker_columns) via Jason's flag runtime chain.
+        // 1. Attach custom flag overrides via Jason's runtime chain, falling back to dynamic Flag discovery.
         runCatching {
-            hookJasonFlagRuntimeDelegates()
+            val jasonHookedCount = hookJasonFlagRuntimeDelegates()
+            if (jasonHookedCount == 0) {
+                hookDynamicFlagGetterFallback()
+            }
         }
 
         // 2. Attach the native Tweaks page to GboardPatchesSettingsActivity.
