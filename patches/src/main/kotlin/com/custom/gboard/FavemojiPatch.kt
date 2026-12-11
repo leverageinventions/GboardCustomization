@@ -24,6 +24,7 @@ val favemojiPatch = bytecodePatch(
     description = "Pins your favorite emojis in Gboard's Recent Emojis tab in exact order, renames Recent Emoji to Favorite Emoji when active, and optionally keeps Emoji Kitchen collapsed at the top.",
 ) {
     compatibleWith(Compatibility(name = "Gboard", packageName = GBOARD_PACKAGE))
+    dependsOn(customSettingsPatch)
     extendWith("extensions/gboard-custom-actions.mpe")
 
     execute {
