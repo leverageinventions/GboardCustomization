@@ -2,7 +2,6 @@ package com.custom.gboard
 
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
@@ -20,15 +19,14 @@ import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
 import org.w3c.dom.Element
 
 private const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
+private const val ANDROID_NS = "http://schemas.android.com/apk/res/android"
 private const val CUSTOM_SETTINGS_HELPER =
     "Lcom/custom/gboard/extension/CustomSettingsHelper;"
+private const val CUSTOM_SETTINGS_ACTIVITY_FQCN =
+    "com.custom.gboard.extension.CustomSettingsActivity"
 
 private const val JASON_EXTENSION_PACKAGE_PREFIX =
     "Ldev/jason/gboardpatches/extension/"
-private const val SETTINGS_ACTIVITY_FQCN =
-    "dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsActivity"
-private const val SETTINGS_ACTIVITY_CLASS =
-    "Ldev/jason/gboardpatches/extension/settings/GboardPatchesSettingsActivity;"
 
 private const val HEADER_PREFERENCE_TAG =
     "com.google.android.libraries.inputmethod.settings.widget.HeaderPreference"
@@ -57,6 +55,27 @@ private val customSettingsStartInputViewFingerprint = Fingerprint(
 
 private val customSettingsRootEntryResourcePatch = resourcePatch {
     finalize {
+        // 1. Register CustomSettingsActivity in AndroidManifest.xml so Tweaks works standalone.
+        document("AndroidManifest.xml").use { manifestDoc ->
+            val manifest = manifestDoc.documentElement ?: return@use
+            val application = directChildElements(manifest)
+                .firstOrNull { it.tagName == "application" }
+                ?: return@use
+
+            val existingActivity = directChildElements(application).firstOrNull { element ->
+                element.tagName == "activity" && (
+                    element.getAttributeNS(ANDROID_NS, "name") == CUSTOM_SETTINGS_ACTIVITY_FQCN ||
+                        element.getAttribute("android:name") == CUSTOM_SETTINGS_ACTIVITY_FQCN
+                    )
+            }
+            val activityElement = existingActivity ?: manifestDoc.createElement("activity").also {
+                application.appendChild(it)
+            }
+            activityElement.setAttributeNS(ANDROID_NS, "android:name", CUSTOM_SETTINGS_ACTIVITY_FQCN)
+            activityElement.setAttributeNS(ANDROID_NS, "android:exported", "false")
+        }
+
+        // 2. Add the Tweaks entry to Gboard's root settings XML files.
         for (xmlPath in GBOARD_SETTINGS_XML_PATHS) {
             runCatching {
                 document(xmlPath).use { doc ->
@@ -93,7 +112,7 @@ private val customSettingsRootEntryResourcePatch = resourcePatch {
                     val intentElement = doc.createElement("intent")
                     intentElement.setAttribute("android:action", CUSTOM_OPEN_ACTION)
                     intentElement.setAttribute("android:targetPackage", GBOARD_PACKAGE)
-                    intentElement.setAttribute("android:targetClass", SETTINGS_ACTIVITY_FQCN)
+                    intentElement.setAttribute("android:targetClass", CUSTOM_SETTINGS_ACTIVITY_FQCN)
                     customEntry.appendChild(intentElement)
 
                     // Place right above Patches (or at the end of the settings list before Patches runs).
@@ -473,10 +492,12 @@ private fun resolveFlagNameField(mutableClass: MutableClass): String? {
     return stringFields.singleOrNull()?.name
 }
 
-@Suppress("unused")
-val customSettingsPatch = bytecodePatch(
-    name = "Customization Settings",
-    description = "Adds a native Tweaks settings page in Gboard Settings for all custom patches.",
+/**
+ * Internal shared dependency patch automatically pulled in by feature patches that expose
+ * settings inside Gboard's Tweaks screen (Favemoji, KeyShortcut).
+ */
+internal val customSettingsPatch = bytecodePatch(
+    description = "Adds a standalone native Tweaks settings page in Gboard Settings for custom patches.",
 ) {
     compatibleWith(Compatibility(name = "Gboard", packageName = GBOARD_PACKAGE))
     dependsOn(customSettingsRootEntryResourcePatch)
@@ -495,57 +516,11 @@ val customSettingsPatch = bytecodePatch(
     }
 
     finalize {
-        // 1. Attach custom flag overrides via Jason's runtime chain, falling back to dynamic Flag discovery.
+        // Attach custom flag overrides via Jason's runtime chain, falling back to dynamic Flag discovery.
         runCatching {
             val jasonHookedCount = hookJasonFlagRuntimeDelegates()
             if (jasonHookedCount == 0) {
                 hookDynamicFlagGetterFallback()
-            }
-        }
-
-        // 2. Attach the native Tweaks page to GboardPatchesSettingsActivity.
-        runCatching { mutableClassDefBy(SETTINGS_ACTIVITY_CLASS) }.getOrNull()?.let { settingsClass ->
-            settingsClass.methods.firstOrNull { method ->
-                method.name == "onCreate" &&
-                    method.parameterTypes == listOf("Landroid/os/Bundle;")
-            }?.let { onCreateMethod ->
-                val instructions = onCreateMethod.implementation?.instructions ?: return@let
-                val returnIndices = instructions.mapIndexedNotNull { index, instruction ->
-                    if (instruction.opcode == Opcode.RETURN_VOID) index else null
-                }.reversed()
-
-                for (index in returnIndices) {
-                    onCreateMethod.addInstructions(
-                        index,
-                        """
-                            invoke-static {p0}, $CUSTOM_SETTINGS_HELPER->maybeAttachCustomSettingsPage(Landroid/app/Activity;)V
-                        """.trimIndent(),
-                    )
-                }
-            }
-
-            // 3. Forward SAF document picker results for Tweaks JSON backup export/import.
-            settingsClass.methods.firstOrNull { method ->
-                method.name == "onActivityResult" &&
-                    method.parameterTypes == listOf("I", "I", "Landroid/content/Intent;") &&
-                    method.returnType == "V"
-            }?.let { onActivityResultMethod ->
-                val impl = onActivityResultMethod.implementation ?: return@let
-                val invokeOp = if (impl.registerCount > 16) {
-                    "invoke-static/range {p0 .. p3}"
-                } else {
-                    "invoke-static {p0, p1, p2, p3}"
-                }
-                onActivityResultMethod.addInstructionsWithLabels(
-                    0,
-                    """
-                        $invokeOp, $CUSTOM_SETTINGS_HELPER->onActivityResult(Landroid/app/Activity;IILandroid/content/Intent;)Z
-                        move-result v0
-                        if-eqz v0, :custom_settings_activity_result_passthrough
-                        return-void
-                        :custom_settings_activity_result_passthrough
-                    """.trimIndent(),
-                )
             }
         }
     }
