@@ -536,5 +536,21 @@ val keyShortcutPatch = patch(
             :original_perform
             """.trimIndent(),
         )
+
+        // 5. Mark KeyShortcutPatch as installed so Tweaks displays Quick Snippets (0-9).
+        runCatching { mutableClassDefBy(CUSTOM_SETTINGS_HELPER_CLASS) }
+            .getOrNull()
+            ?.methods
+            ?.firstOrNull { method ->
+                method.name == "isKeyShortcutInstalled" &&
+                    method.parameterTypes.isEmpty() &&
+                    method.returnType == "Z"
+            }?.addInstructions(
+                0,
+                """
+                    const/4 v0, 0x1
+                    return v0
+                """.trimIndent(),
+            )
     }
 }
