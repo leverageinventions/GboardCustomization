@@ -38,4 +38,10 @@ public final class CustomSettingsActivity extends Activity {
             super.onActivityResult(requestCode, resultCode, data);
         }
     }
+
+    @Override
+    protected void onDestroy() {
+        CustomSettingsHelper.clearPendingActivityState();
+        super.onDestroy();
+    }
 }
