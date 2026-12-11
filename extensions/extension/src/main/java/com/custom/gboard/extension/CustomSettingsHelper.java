@@ -23,6 +23,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
+import android.preference.PreferenceManager;
 import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -30,6 +31,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
@@ -41,7 +43,6 @@ import android.widget.Toast;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -57,7 +58,7 @@ public final class CustomSettingsHelper {
     public static final String ACTION_OPEN_CUSTOMIZATION =
             "com.custom.gboard.OPEN_CUSTOMIZATION";
 
-    private static final String PREFS_NAME = "gboard_customization_prefs";
+    private static final String PREFS_NAME = "gboard_tweaks_settings";
     private static final String KEY_SNIPPET_PREFIX = "digit_snippet_";
     private static final String KEY_FAVEMOJI_ENABLED = "favemoji_enabled";
     private static final String KEY_EMOJI_PICKER_COLUMNS = "emoji_picker_columns";
@@ -76,8 +77,10 @@ public final class CustomSettingsHelper {
     private static final long RESTART_ICON_ROTATION_MS = 700L;
     private static final long RESTART_DELAY_MS = 500L;
 
-    private static final String RESTART_GUARD_CLASS =
-            "dev.jason.gboardpatches.extension.settings.GboardRestartCrashRecoveryGuard";
+    private static final String STOCK_CRASH_RECOVERY_CLEAN_FLAG_KEY =
+            "crash_recovery_enable_clean_flag";
+    private static final String KEY_RESTORE_CRASH_RECOVERY_FLAG =
+            "restore_crash_recovery_clean_flag";
     private static final String GBOARD_SETTINGS_ACTIVITY_CLASS =
             "com.google.android.apps.inputmethod.latin.preference.SettingsActivity";
 
@@ -309,6 +312,7 @@ public final class CustomSettingsHelper {
 
     private static synchronized String saveAll(
             Context context,
+            boolean saveKeyShortcutSection,
             String[] snippets,
             boolean saveFavemojiSection,
             boolean favemojiEnabled,
@@ -353,13 +357,14 @@ public final class CustomSettingsHelper {
             editor.putBoolean(KEY_COLLAPSE_EMOJI_KITCHEN, collapseEmojiKitchen);
         }
 
-        cachedHideUndoSuggestions = hideUndoSuggestions;
-        editor.putBoolean(KEY_HIDE_UNDO_SUGGESTIONS, hideUndoSuggestions);
-
-        if (apiKey != null) {
-            String safeKey = apiKey.trim();
-            cachedGeminiApiKey = safeKey;
-            editor.putString(KEY_GEMINI_API_KEY, safeKey);
+        if (saveKeyShortcutSection) {
+            cachedHideUndoSuggestions = hideUndoSuggestions;
+            editor.putBoolean(KEY_HIDE_UNDO_SUGGESTIONS, hideUndoSuggestions);
+            if (apiKey != null) {
+                String safeKey = apiKey.trim();
+                cachedGeminiApiKey = safeKey;
+                editor.putString(KEY_GEMINI_API_KEY, safeKey);
+            }
         }
         editor.commit();
         cacheLoaded = true;
@@ -390,12 +395,8 @@ public final class CustomSettingsHelper {
      *           FULL-SCREEN SETTINGS PAGE (GBOARD MATERIAL 3 STYLE)          *
      **************************************************************************/
 
-    public static void maybeAttachCustomSettingsPage(final Activity activity) {
+    public static void attachCustomSettingsPage(final Activity activity) {
         if (activity == null) {
-            return;
-        }
-        Intent intent = activity.getIntent();
-        if (intent == null || !ACTION_OPEN_CUSTOMIZATION.equals(intent.getAction())) {
             return;
         }
 
@@ -490,6 +491,7 @@ public final class CustomSettingsHelper {
         // =====================================================================
         final EditText[] snippetInputs = showKeyShortcutSection ? new EditText[10] : null;
         final EditText apiKeyInput;
+        final Material3SwitchView undoSwitch;
         if (showKeyShortcutSection) {
             content.addView(createExternalSectionSubtitle(
                     activity, "KeyShortcut Settings", sectionSubtitleColor, hasPreviousSection));
@@ -601,9 +603,45 @@ public final class CustomSettingsHelper {
             apiRow.addView(toggleButton);
             snippetsCard.addView(apiRow);
 
+            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+
+            // --- Item 1.3: Hide Undo/Redo suggestions toggle ---
+            LinearLayout undoRow = new LinearLayout(activity);
+            undoRow.setOrientation(LinearLayout.HORIZONTAL);
+            undoRow.setGravity(Gravity.CENTER_VERTICAL);
+            undoRow.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout undoTextCol = new LinearLayout(activity);
+            undoTextCol.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams undoTextParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            undoTextParams.rightMargin = dp(activity, 14);
+            undoTextCol.setLayoutParams(undoTextParams);
+            undoTextCol.addView(createItemTitle(activity, "Hide Undo/Redo suggestions", primaryText));
+            undoTextCol.addView(createHelperText(
+                    activity,
+                    "Overrides undo_max_chunk to 0 so proactive Undo/Redo chips never appear.",
+                    helperText));
+            undoRow.addView(undoTextCol);
+
+            undoSwitch = new Material3SwitchView(activity, dark, accentColor);
+            undoSwitch.setChecked(isHideUndoSuggestionsEnabled(), false);
+            undoRow.addView(undoSwitch);
+
+            undoRow.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    undoSwitch.toggle();
+                }
+            });
+            snippetsCard.addView(undoRow);
+
             content.addView(snippetsCard);
         } else {
             apiKeyInput = null;
+            undoSwitch = null;
         }
 
         // =====================================================================
@@ -766,49 +804,6 @@ public final class CustomSettingsHelper {
             collapseEmojiKitchenSwitch = null;
         }
 
-        // =====================================================================
-        // Section 3: Advanced Settings (Undo/Redo Switch)
-        // =====================================================================
-        content.addView(createExternalSectionSubtitle(
-                activity, "Advanced Settings", sectionSubtitleColor, hasPreviousSection));
-
-        LinearLayout advancedCard = createSectionCard(activity, cardBg);
-
-        // --- Item 3.1: Hide Undo/Redo suggestions toggle ---
-        LinearLayout undoRow = new LinearLayout(activity);
-        undoRow.setOrientation(LinearLayout.HORIZONTAL);
-        undoRow.setGravity(Gravity.CENTER_VERTICAL);
-        undoRow.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout undoTextCol = new LinearLayout(activity);
-        undoTextCol.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams undoTextParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        undoTextParams.rightMargin = dp(activity, 14);
-        undoTextCol.setLayoutParams(undoTextParams);
-        undoTextCol.addView(createItemTitle(activity, "Hide Undo/Redo suggestions", primaryText));
-        undoTextCol.addView(createHelperText(
-                activity,
-                "Overrides undo_max_chunk to 0 so proactive Undo/Redo chips never appear.",
-                helperText));
-        undoRow.addView(undoTextCol);
-
-        final Material3SwitchView undoSwitch = new Material3SwitchView(activity, dark, accentColor);
-        undoSwitch.setChecked(isHideUndoSuggestionsEnabled(), false);
-        undoRow.addView(undoSwitch);
-
-        undoRow.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                undoSwitch.toggle();
-            }
-        });
-        advancedCard.addView(undoRow);
-
-        content.addView(advancedCard);
-
         // Wire top-right Reload button to synchronously save all settings before restarting Gboard.
         onReloadSaveAction[0] = new Runnable() {
             @Override
@@ -822,6 +817,7 @@ public final class CustomSettingsHelper {
                 }
                 String syncError = saveAll(
                         activity,
+                        showKeyShortcutSection,
                         updatedSnippets,
                         showFavemojiSection,
                         favemojiSwitch != null && favemojiSwitch.isChecked(),
@@ -830,7 +826,7 @@ public final class CustomSettingsHelper {
                                 : 0,
                         favemojiInput != null ? favemojiInput.getText().toString() : "",
                         collapseEmojiKitchenSwitch != null && collapseEmojiKitchenSwitch.isChecked(),
-                        undoSwitch.isChecked(),
+                        undoSwitch != null && undoSwitch.isChecked(),
                         apiKeyInput != null ? apiKeyInput.getText().toString() : null);
                 if (syncError != null) {
                     Toast.makeText(activity, syncError, Toast.LENGTH_LONG).show();
@@ -841,9 +837,10 @@ public final class CustomSettingsHelper {
         };
 
         // =====================================================================
-        // Section 4: Backup & Restore (Export/Import .json via SAF)
+        // Section 3: Backup & Restore (Export/Import .json via SAF)
         // =====================================================================
-        content.addView(createExternalSectionSubtitle(activity, "Backup & Restore", sectionSubtitleColor, true));
+        content.addView(createExternalSectionSubtitle(
+                activity, "Backup & Restore", sectionSubtitleColor, hasPreviousSection));
 
         LinearLayout backupCard = createSectionCard(activity, cardBg);
 
@@ -922,24 +919,55 @@ public final class CustomSettingsHelper {
             if (window == null) {
                 return;
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.setDecorFitsSystemWindows(false);
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 window.setStatusBarColor(barColor);
                 window.setNavigationBarColor(barColor);
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                View decorView = window.getDecorView();
-                if (decorView != null) {
-                    int flags = decorView.getSystemUiVisibility();
-                    if (dark) {
-                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    } else {
-                        flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
-                    }
-                    decorView.setSystemUiVisibility(flags);
-                }
+            applySystemBarIconContrast(window, dark);
+        } catch (Throwable ignored) {
+            // System bar tinting is best-effort.
+        }
+    }
+
+    public static void refreshSystemBarsAppearance(Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        try {
+            Window window = activity.getWindow();
+            if (window != null) {
+                applySystemBarIconContrast(window, isDarkTheme(activity));
             }
         } catch (Throwable ignored) {
             // System bar tinting is best-effort.
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void applySystemBarIconContrast(Window window, boolean dark) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(dark ? 0 : mask, mask);
+                return;
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            View decorView = window.getDecorView();
+            if (decorView != null) {
+                int flags = decorView.getSystemUiVisibility();
+                if (dark) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                } else {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                }
+                decorView.setSystemUiVisibility(flags);
+            }
         }
     }
 
@@ -1143,6 +1171,63 @@ public final class CustomSettingsHelper {
         return container;
     }
 
+    @SuppressWarnings("deprecation")
+    private static SharedPreferences getStockCrashRecoveryPrefs(Context context) {
+        Context target = context;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !context.isDeviceProtectedStorage()) {
+            Context deviceProtected = context.createDeviceProtectedStorageContext();
+            if (deviceProtected != null) {
+                target = deviceProtected;
+            }
+        }
+        return PreferenceManager.getDefaultSharedPreferences(target);
+    }
+
+    private static void prepareCrashRecoveryGuard(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            SharedPreferences stockPrefs = getStockCrashRecoveryPrefs(context);
+            if (!stockPrefs.getBoolean(STOCK_CRASH_RECOVERY_CLEAN_FLAG_KEY, true)) {
+                return;
+            }
+            SharedPreferences tweaksPrefs =
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (tweaksPrefs.edit().putBoolean(KEY_RESTORE_CRASH_RECOVERY_FLAG, true).commit()) {
+                if (!stockPrefs.edit()
+                        .putBoolean(STOCK_CRASH_RECOVERY_CLEAN_FLAG_KEY, false)
+                        .commit()) {
+                    tweaksPrefs.edit().remove(KEY_RESTORE_CRASH_RECOVERY_FLAG).commit();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best-effort guard; never block restart.
+        }
+    }
+
+    public static void restoreCrashRecoveryFlagIfPending(Context context) {
+        if (context == null) {
+            return;
+        }
+        try {
+            Context app = context.getApplicationContext();
+            Context target = app != null ? app : context;
+            SharedPreferences tweaksPrefs =
+                    target.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (!tweaksPrefs.getBoolean(KEY_RESTORE_CRASH_RECOVERY_FLAG, false)) {
+                return;
+            }
+            if (getStockCrashRecoveryPrefs(target).edit()
+                    .putBoolean(STOCK_CRASH_RECOVERY_CLEAN_FLAG_KEY, true)
+                    .commit()) {
+                tweaksPrefs.edit().remove(KEY_RESTORE_CRASH_RECOVERY_FLAG).commit();
+            }
+        } catch (Throwable ignored) {
+            // Best-effort restore.
+        }
+    }
+
     private static void requestGboardRestart(final Activity activity, View iconView) {
         try {
             ObjectAnimator anim = ObjectAnimator.ofFloat(iconView, "rotation", 0f, -360f);
@@ -1157,15 +1242,8 @@ public final class CustomSettingsHelper {
                 ? activity.getApplicationContext()
                 : activity;
 
-        // Prepare Jason's crash recovery guard if present.
-        try {
-            Class<?> guardClass = Class.forName(RESTART_GUARD_CLASS);
-            Method prepareMethod = guardClass.getDeclaredMethod("prepare", Context.class);
-            prepareMethod.setAccessible(true);
-            prepareMethod.invoke(null, app);
-        } catch (Throwable ignored) {
-            // Proceed even if guard class is absent.
-        }
+        // Temporarily pause Gboard's crash-recovery flag cleanup across an intentional restart.
+        prepareCrashRecoveryGuard(app);
 
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
@@ -1306,7 +1384,8 @@ public final class CustomSettingsHelper {
                     collapseEmojiKitchenSwitch != null
                             ? collapseEmojiKitchenSwitch.isChecked()
                             : isCollapseEmojiKitchenEnabled());
-            root.put("hideUndoSuggestions", undoSwitch.isChecked());
+            root.put("hideUndoSuggestions",
+                    undoSwitch != null ? undoSwitch.isChecked() : isHideUndoSuggestionsEnabled());
             root.put("geminiApiKey",
                     apiKeyInput != null ? apiKeyInput.getText().toString().trim() : getGeminiApiKey());
 
