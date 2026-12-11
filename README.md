@@ -1,6 +1,6 @@
 # Gboard Tweaks
 
-Standalone [Morphe](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FMorpheApp%2Fmorphe-patcher) patch bundle for **Gboard** (`com.google.android.inputmethod.latin`), designed to work standalone or alongside [GboardWu](https://github.com/jasonwu1994/Gboard-patches) without forking the upstream repository.
+Standalone [Morphe](https://github.com/MorpheApp/morphe-patcher) patch bundle for **Gboard** (`com.google.android.inputmethod.latin`), designed to work standalone or alongside [GboardWu](https://github.com/jasonwu1994/Gboard-patches) without forking the upstream repository.
 
 Inspired by classic jailbreak keyboard tweaks, **Gboard Tweaks** adds **SwipeSelection** (continuous cursor and selection gestures), **KeyShortcut** (A–Z editing actions + 0–9 private snippets), and **Favemoji** (pinned favorite emojis), with an auto-included native **Tweaks** settings screen inside Gboard Settings.
 
@@ -74,5 +74,5 @@ Every push to `main` triggers `.github/workflows/build-and-release.yml`, which a
 ## Credits
 
 - Built to run standalone or alongside [GboardWu](https://github.com/jasonwu1994/Gboard-patches) by `jasonwu1994`.
-- Powered by [Morphe Patcher](https://www.google.com/search?q=https%3A%2F%2Fgithub.com%2FMorpheApp%2Fmorphe-patcher).
+- Powered by [Morphe Patcher](https://github.com/MorpheApp/morphe-patcher).
 - Inspired by classic iOS keyboard tweaks **SwipeSelection** and **KeyShortcut**.
