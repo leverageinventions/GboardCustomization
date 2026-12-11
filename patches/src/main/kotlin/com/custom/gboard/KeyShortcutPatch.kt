@@ -295,7 +295,7 @@ private fun String.escapeSmali(): String = buildString(length) {
 @Suppress("unused")
 val keyShortcutPatch = patch(
     name = "KeyShortcut",
-    description = "Full A-Z long-press editing suite plus dynamic 0-9 number key snippets (★₀-★₉) configured via Customization Settings.",
+    description = "Full A-Z long-press editing suite plus dynamic 0-9 number key snippets (★₀-★₉) configured via Tweaks.",
     default = true,
 ) {
     compatibleWith(
@@ -304,7 +304,7 @@ val keyShortcutPatch = patch(
             packageName = GBOARD_PACKAGE,
         ),
     )
-
+    dependsOn(customSettingsPatch)
     extendWith("extensions/gboard-custom-actions.mpe")
 
     finalize {
