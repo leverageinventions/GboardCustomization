@@ -5,6 +5,7 @@ import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.inputmethodservice.InputMethodService;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -17,9 +18,11 @@ import android.view.inputmethod.InputConnection;
 import android.widget.AbsListView;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
 import java.util.Locale;
 
 public final class SwipeSelectionHelper {
@@ -54,10 +57,14 @@ public final class SwipeSelectionHelper {
     // Minimum keyboard height (dp) to skip header/suggestion strip views.
     private static final float MIN_KEYBOARD_HEIGHT_DP = 120.0f;
 
-    // Emoji picker geometry guards (vertical grid body and full-width category header rows).
+    // Emoji picker geometry guards (vertical grid body, category headers, and empty grid areas).
     private static final float MIN_EMOJI_GRID_HEIGHT_DP = 80.0f;
     private static final float MAX_EMOJI_HEADER_HEIGHT_DP = 56.0f;
     private static final float MIN_EMOJI_HEADER_WIDTH_RATIO = 0.75f;
+    private static final float EMPTY_EMOJI_GAP_MARGIN_DP = 4.0f;
+
+    // Temporary one-shot log tag for inspecting Emoji Kitchen view hierarchy.
+    private static final String EMOJI_DIAG_TAG = "GboardTweaksEmoji";
 
     // Hold guards before yielding to Gboard long-press popups or native Delete repeat.
     private static final long LETTER_LONG_PRESS_GUARD_MS = 220L;
@@ -126,6 +133,9 @@ public final class SwipeSelectionHelper {
 
     // Remembers where a SwipeSelection selection started so Spacebar hold acts as Cancel.
     private static int lastSelectionOrigin = -1;
+
+    // One-shot diagnostic guard so the emoji panel hierarchy is logged at most once per process.
+    private static boolean emojiHierarchyLogged = false;
 
     private SwipeSelectionHelper() {
     }
@@ -937,14 +947,183 @@ public final class SwipeSelectionHelper {
             return KEY_IGNORED;
         }
 
+        logEmojiHierarchyOnce(scrollContainer);
+
+        float gapMarginPx = dpToPx(keyboardView, EMPTY_EMOJI_GAP_MARGIN_DP);
         View touchedItem = findDirectChildAt(scrollContainer, rawX, rawY);
-        if (touchedItem != null) {
-            float maxHeaderHeightPx = dpToPx(keyboardView, MAX_EMOJI_HEADER_HEIGHT_DP);
-            if (isEmojiCategoryHeader(scrollContainer, touchedItem, maxHeaderHeightPx)) {
-                return KEY_EMOJI_HEADER;
-            }
+        if (touchedItem == null) {
+            return isNearAnyDirectChild(scrollContainer, rawX, rawY, gapMarginPx)
+                    ? KEY_EMOJI_AREA
+                    : KEY_EMOJI_HEADER;
+        }
+
+        float maxHeaderHeightPx = dpToPx(keyboardView, MAX_EMOJI_HEADER_HEIGHT_DP);
+        if (isEmojiCategoryHeader(scrollContainer, touchedItem, maxHeaderHeightPx)
+                || isEmptyEmojiSpot(touchedItem, rawX, rawY, gapMarginPx)) {
+            return KEY_EMOJI_HEADER;
         }
         return KEY_EMOJI_AREA;
+    }
+
+    private static boolean isEmptyEmojiSpot(
+            View item,
+            float rawX,
+            float rawY,
+            float gapMarginPx) {
+        if (item instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) item;
+            View nested = findDirectChildAt(group, rawX, rawY);
+            if (nested == null) {
+                return !isNearAnyDirectChild(group, rawX, rawY, gapMarginPx)
+                        && isNonInteractiveEmptyView(group);
+            }
+            return isEmptyEmojiSpot(nested, rawX, rawY, gapMarginPx);
+        }
+        return isNonInteractiveEmptyView(item);
+    }
+
+    private static boolean isNonInteractiveEmptyView(View view) {
+        if (view.isClickable() || view.isLongClickable()) {
+            return false;
+        }
+        CharSequence desc = view.getContentDescription();
+        if (desc != null && desc.length() > 0) {
+            return false;
+        }
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && text.length() > 0) {
+                return false;
+            }
+        }
+        if (view instanceof ImageView && ((ImageView) view).getDrawable() != null) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isNearAnyDirectChild(
+            ViewGroup parent,
+            float rawX,
+            float rawY,
+            float marginPx) {
+        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
+            View child = parent.getChildAt(i);
+            if (child == null || child.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            child.getLocationOnScreen(TEMP_LOC);
+            float left = TEMP_LOC[0] - marginPx;
+            float top = TEMP_LOC[1] - marginPx;
+            float right = TEMP_LOC[0] + child.getWidth() + marginPx;
+            float bottom = TEMP_LOC[1] + child.getHeight() + marginPx;
+            if (rawX >= left && rawX <= right && rawY >= top && rawY <= bottom) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void logEmojiHierarchyOnce(ViewGroup scrollContainer) {
+        if (emojiHierarchyLogged) {
+            return;
+        }
+        emojiHierarchyLogged = true;
+        try {
+            View top = scrollContainer;
+            for (int up = 0; up < 5; up++) {
+                if (top.getParent() instanceof View) {
+                    top = (View) top.getParent();
+                } else {
+                    break;
+                }
+            }
+            Log.i(EMOJI_DIAG_TAG, "=== Emoji Hierarchy Dump Start ===");
+            int[] lineCounter = new int[] {0};
+            logViewNodeRecursive(top, scrollContainer, 0, lineCounter);
+            Log.i(EMOJI_DIAG_TAG, "=== Emoji Hierarchy Dump End ===");
+        } catch (Throwable ignored) {
+            // Never disrupt touch handling during diagnostic logging.
+        }
+    }
+
+    private static void logViewNodeRecursive(
+            View view,
+            ViewGroup scrollContainer,
+            int depth,
+            int[] lineCounter) {
+        if (view == null || depth > 7 || lineCounter[0] >= 100) {
+            return;
+        }
+        lineCounter[0]++;
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < depth; i++) {
+            sb.append("  ");
+        }
+        String className = view.getClass().getName();
+        Class<?> superCls = view.getClass().getSuperclass();
+        String superName = superCls != null ? superCls.getSimpleName() : "none";
+        String idName = getResourceEntryNameSafe(view);
+        view.getLocationOnScreen(TEMP_LOC);
+        char vis = view.getVisibility() == View.VISIBLE ? 'V'
+                : (view.getVisibility() == View.INVISIBLE ? 'I' : 'G');
+
+        sb.append(className)
+                .append(" (super=").append(superName).append(")")
+                .append(" id=").append(idName != null ? idName : "-")
+                .append(" ").append(view.getWidth()).append("x").append(view.getHeight())
+                .append("@y=").append(TEMP_LOC[1])
+                .append(" vis=").append(vis);
+
+        if (view == scrollContainer) {
+            sb.append(" [EMOJI_GRID]");
+        }
+
+        ViewGroup.LayoutParams lp = view.getLayoutParams();
+        if (lp != null) {
+            sb.append(" lp=").append(lp.getClass().getSimpleName());
+            try {
+                Method getFlags = lp.getClass().getMethod("getScrollFlags");
+                Object flagsVal = getFlags.invoke(lp);
+                if (flagsVal instanceof Integer) {
+                    sb.append(" scrollFlags=0x").append(Integer.toHexString((Integer) flagsVal));
+                }
+            } catch (Throwable ignored) {
+                // Not an AppBarLayout.LayoutParams instance.
+            }
+        }
+
+        try {
+            view.getClass().getMethod("setExpanded", boolean.class, boolean.class);
+            sb.append(" [hasSetExpanded]");
+        } catch (Throwable ignored) {
+            // Not an AppBarLayout instance.
+        }
+
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && text.length() > 0) {
+                String s = text.toString().replace('
+', ' ');
+                if (s.length() > 24) {
+                    s = s.substring(0, 24);
+                }
+                sb.append(" text="").append(s).append(""");
+            }
+        }
+
+        Log.i(EMOJI_DIAG_TAG, sb.toString());
+
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            int childLimit = (view == scrollContainer)
+                    ? Math.min(group.getChildCount(), 3)
+                    : group.getChildCount();
+            for (int i = 0; i < childLimit; i++) {
+                logViewNodeRecursive(group.getChildAt(i), scrollContainer, depth + 1, lineCounter);
+            }
+        }
     }
 
     private static ViewGroup findTouchedVerticalScrollContainer(
