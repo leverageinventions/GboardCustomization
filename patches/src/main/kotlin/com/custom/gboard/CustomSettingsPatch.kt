@@ -2,6 +2,7 @@ package com.custom.gboard
 
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
@@ -521,6 +522,30 @@ val customSettingsPatch = bytecodePatch(
                         """.trimIndent(),
                     )
                 }
+            }
+
+            // 3. Forward SAF document picker results for Tweaks JSON backup export/import.
+            settingsClass.methods.firstOrNull { method ->
+                method.name == "onActivityResult" &&
+                    method.parameterTypes == listOf("I", "I", "Landroid/content/Intent;") &&
+                    method.returnType == "V"
+            }?.let { onActivityResultMethod ->
+                val impl = onActivityResultMethod.implementation ?: return@let
+                val invokeOp = if (impl.registerCount > 16) {
+                    "invoke-static/range {p0 .. p3}"
+                } else {
+                    "invoke-static {p0, p1, p2, p3}"
+                }
+                onActivityResultMethod.addInstructionsWithLabels(
+                    0,
+                    """
+                        $invokeOp, $CUSTOM_SETTINGS_HELPER->onActivityResult(Landroid/app/Activity;IILandroid/content/Intent;)Z
+                        move-result v0
+                        if-eqz v0, :custom_settings_activity_result_passthrough
+                        return-void
+                        :custom_settings_activity_result_passthrough
+                    """.trimIndent(),
+                )
             }
         }
     }
