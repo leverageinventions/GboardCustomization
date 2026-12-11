@@ -17,13 +17,9 @@ import android.view.inputmethod.InputConnection;
 import android.widget.AbsListView;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
-import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.Locale;
 
 public final class SwipeSelectionHelper {
@@ -58,16 +54,10 @@ public final class SwipeSelectionHelper {
     // Minimum keyboard height (dp) to skip header/suggestion strip views.
     private static final float MIN_KEYBOARD_HEIGHT_DP = 120.0f;
 
-    // Emoji picker geometry guards (vertical grid body, category headers, and empty grid areas).
+    // Emoji picker geometry guards (vertical grid body and category headers).
     private static final float MIN_EMOJI_GRID_HEIGHT_DP = 80.0f;
     private static final float MAX_EMOJI_HEADER_HEIGHT_DP = 56.0f;
     private static final float MIN_EMOJI_HEADER_WIDTH_RATIO = 0.75f;
-    private static final float EMPTY_EMOJI_GAP_MARGIN_DP = 4.0f;
-
-    // Material AppBarLayout.LayoutParams scroll flag bitmasks.
-    private static final int APPBAR_SCROLL_FLAG_SCROLL = 0x01;
-    private static final int APPBAR_SCROLL_FLAG_ENTER_ALWAYS_MASK = 0x0C;
-    private static final int APPBAR_SCROLL_FLAG_VALID_MASK = 0x3F;
 
     // Hold guards before yielding to Gboard long-press popups or native Delete repeat.
     private static final long LETTER_LONG_PRESS_GUARD_MS = 220L;
@@ -112,11 +102,15 @@ public final class SwipeSelectionHelper {
     private static float downY = 0f;
     private static float lastStepX = 0f;
     private static float lastStepY = 0f;
+    private static float cachedDensity = 0f;
     private static float horizontalDeadZonePx = 0f;
     private static float horizontalStepPx = 0f;
     private static float verticalDeadZonePx = 0f;
     private static float verticalStepPx = 0f;
     private static float earlyCancelPx = 0f;
+    private static float minKeyboardHeightPx = 0f;
+    private static float minEmojiGridHeightPx = 0f;
+    private static float maxEmojiHeaderHeightPx = 0f;
     private static long downTimeMs = 0L;
 
     // Re-entrancy guard when replaying synthetic events to SoftKeyboardView.
@@ -137,12 +131,6 @@ public final class SwipeSelectionHelper {
     // Remembers where a SwipeSelection selection started so Spacebar hold acts as Cancel.
     private static int lastSelectionOrigin = -1;
 
-    // Cached Emoji Kitchen AppBarLayout and its resolved setExpanded method.
-    private static WeakReference<ViewGroup> activeEmojiAppBarRef = new WeakReference<>(null);
-    private static Method cachedAppBarSetExpanded = null;
-    private static int cachedAppBarSetExpandedArity = 0;
-    private static boolean appBarSetExpandedSearched = false;
-
     private SwipeSelectionHelper() {
     }
 
@@ -153,30 +141,29 @@ public final class SwipeSelectionHelper {
     public static void setActiveService(InputMethodService service) {
         if (service != null) {
             activeServiceRef = new WeakReference<>(service);
+            updateMetrics(service);
         }
         lastSelectionOrigin = -1;
         resetState();
-        ViewGroup emojiAppBar = activeEmojiAppBarRef.get();
-        if (emojiAppBar != null && emojiAppBar.isAttachedToWindow()) {
-            onAppBarAttached(emojiAppBar);
-        }
     }
 
-    public static void onAppBarAttached(final ViewGroup appBar) {
-        if (appBar == null) {
+    private static void updateMetrics(Context context) {
+        if (context == null) {
             return;
         }
-        appBar.post(new Runnable() {
-            @Override
-            public void run() {
-                if (!appBar.isAttachedToWindow() || !isEmojiKitchenAppBar(appBar)) {
-                    return;
-                }
-                activeEmojiAppBarRef = new WeakReference<>(appBar);
-                stripEnterAlwaysFlags(appBar);
-                collapseAppBar(appBar);
-            }
-        });
+        float density = context.getResources().getDisplayMetrics().density;
+        if (density <= 0f || density == cachedDensity) {
+            return;
+        }
+        cachedDensity = density;
+        horizontalDeadZonePx = HORIZONTAL_DEADZONE_DP * density;
+        horizontalStepPx = HORIZONTAL_STEP_DP * density;
+        verticalDeadZonePx = VERTICAL_DEADZONE_DP * density;
+        verticalStepPx = VERTICAL_STEP_DP * density;
+        earlyCancelPx = EARLY_CANCEL_DP * density;
+        minKeyboardHeightPx = MIN_KEYBOARD_HEIGHT_DP * density;
+        minEmojiGridHeightPx = MIN_EMOJI_GRID_HEIGHT_DP * density;
+        maxEmojiHeaderHeightPx = MAX_EMOJI_HEADER_HEIGHT_DP * density;
     }
 
     public static void resetState() {
@@ -241,8 +228,12 @@ public final class SwipeSelectionHelper {
     private static boolean handleActionDown(ViewGroup keyboardView, MotionEvent event) {
         resetState();
 
+        if (cachedDensity <= 0f) {
+            updateMetrics(keyboardView.getContext());
+        }
+
         // Ignore non-keyboard strips (toolbar, suggestion bar) by height.
-        if (keyboardView.getHeight() < dpToPx(keyboardView, MIN_KEYBOARD_HEIGHT_DP)) {
+        if (keyboardView.getHeight() < minKeyboardHeightPx) {
             state = STATE_PASSTHROUGH;
             return false;
         }
@@ -276,11 +267,6 @@ public final class SwipeSelectionHelper {
         lastStepX = downX;
         lastStepY = downY;
         downTimeMs = event.getEventTime();
-        horizontalDeadZonePx = dpToPx(keyboardView, HORIZONTAL_DEADZONE_DP);
-        horizontalStepPx = dpToPx(keyboardView, HORIZONTAL_STEP_DP);
-        verticalDeadZonePx = dpToPx(keyboardView, VERTICAL_DEADZONE_DP);
-        verticalStepPx = dpToPx(keyboardView, VERTICAL_STEP_DP);
-        earlyCancelPx = dpToPx(keyboardView, EARLY_CANCEL_DP);
         state = STATE_PENDING;
 
         // Buffer ACTION_DOWN without hold timeout on Shift, Spacebar, and Enter.
@@ -468,7 +454,7 @@ public final class SwipeSelectionHelper {
             return true;
         }
 
-        // Clean tap on an emoji category subtitle row inserts a space.
+        // Clean tap on an emoji category subtitle row or empty grid area inserts a space.
         if (endedKeyType == KEY_EMOJI_HEADER
                 && action == MotionEvent.ACTION_UP
                 && pressDurationMs < BUFFERED_MAX_TAP_MS
@@ -967,202 +953,20 @@ public final class SwipeSelectionHelper {
     }
 
     private static int classifyEmojiPanelTouch(ViewGroup keyboardView, float rawX, float rawY) {
-        float minGridHeightPx = dpToPx(keyboardView, MIN_EMOJI_GRID_HEIGHT_DP);
         ViewGroup scrollContainer = findTouchedVerticalScrollContainer(
-                keyboardView, rawX, rawY, minGridHeightPx);
+                keyboardView, rawX, rawY, minEmojiGridHeightPx);
         if (scrollContainer == null || !isEmojiPickerContainer(scrollContainer, keyboardView)) {
             return KEY_IGNORED;
         }
 
-
-        float gapMarginPx = dpToPx(keyboardView, EMPTY_EMOJI_GAP_MARGIN_DP);
         View touchedItem = findDirectChildAt(scrollContainer, rawX, rawY);
         if (touchedItem == null) {
-            return isNearAnyDirectChild(scrollContainer, rawX, rawY, gapMarginPx)
-                    ? KEY_EMOJI_AREA
-                    : KEY_EMOJI_HEADER;
-        }
-
-        float maxHeaderHeightPx = dpToPx(keyboardView, MAX_EMOJI_HEADER_HEIGHT_DP);
-        if (isEmojiCategoryHeader(scrollContainer, touchedItem, maxHeaderHeightPx)
-                || isEmptyEmojiSpot(touchedItem, rawX, rawY, gapMarginPx)) {
             return KEY_EMOJI_HEADER;
         }
-        return KEY_EMOJI_AREA;
-    }
 
-    private static boolean isEmptyEmojiSpot(
-            View item,
-            float rawX,
-            float rawY,
-            float gapMarginPx) {
-        if (item instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) item;
-            View nested = findDirectChildAt(group, rawX, rawY);
-            if (nested == null) {
-                return !isNearAnyDirectChild(group, rawX, rawY, gapMarginPx)
-                        && isNonInteractiveEmptyView(group);
-            }
-            return isEmptyEmojiSpot(nested, rawX, rawY, gapMarginPx);
-        }
-        return isNonInteractiveEmptyView(item);
-    }
-
-    private static boolean isNonInteractiveEmptyView(View view) {
-        if (view.isClickable() || view.isLongClickable()) {
-            return false;
-        }
-        CharSequence desc = view.getContentDescription();
-        if (desc != null && desc.length() > 0) {
-            return false;
-        }
-        if (view instanceof TextView) {
-            CharSequence text = ((TextView) view).getText();
-            if (text != null && text.length() > 0) {
-                return false;
-            }
-        }
-        if (view instanceof ImageView && ((ImageView) view).getDrawable() != null) {
-            return false;
-        }
-        return true;
-    }
-
-    private static boolean isNearAnyDirectChild(
-            ViewGroup parent,
-            float rawX,
-            float rawY,
-            float marginPx) {
-        for (int i = parent.getChildCount() - 1; i >= 0; i--) {
-            View child = parent.getChildAt(i);
-            if (child == null || child.getVisibility() != View.VISIBLE) {
-                continue;
-            }
-            child.getLocationOnScreen(TEMP_LOC);
-            float left = TEMP_LOC[0] - marginPx;
-            float top = TEMP_LOC[1] - marginPx;
-            float right = TEMP_LOC[0] + child.getWidth() + marginPx;
-            float bottom = TEMP_LOC[1] + child.getHeight() + marginPx;
-            if (rawX >= left && rawX <= right && rawY >= top && rawY <= bottom) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isEmojiKitchenAppBar(ViewGroup appBar) {
-        if (!(appBar.getParent() instanceof ViewGroup)) {
-            return false;
-        }
-        ViewGroup parent = (ViewGroup) appBar.getParent();
-        for (int i = 0; i < parent.getChildCount(); i++) {
-            View sibling = parent.getChildAt(i);
-            if (sibling != null && sibling != appBar) {
-                String cls = sibling.getClass().getName();
-                if (cls.contains("EmojiPicker") || containsEmojiToken(sibling)) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static void stripEnterAlwaysFlags(ViewGroup appBar) {
-        for (int i = 0; i < appBar.getChildCount(); i++) {
-            View child = appBar.getChildAt(i);
-            if (child == null) {
-                continue;
-            }
-            ViewGroup.LayoutParams lp = child.getLayoutParams();
-            if (lp == null) {
-                continue;
-            }
-            boolean updated = false;
-            try {
-                for (Field field : lp.getClass().getDeclaredFields()) {
-                    if (field.getType() != int.class || Modifier.isStatic(field.getModifiers())) {
-                        continue;
-                    }
-                    field.setAccessible(true);
-                    int flags = field.getInt(lp);
-                    if ((flags & APPBAR_SCROLL_FLAG_SCROLL) != 0
-                            && (flags & APPBAR_SCROLL_FLAG_ENTER_ALWAYS_MASK) != 0
-                            && (flags & ~APPBAR_SCROLL_FLAG_VALID_MASK) == 0) {
-                        field.setInt(lp, flags & ~APPBAR_SCROLL_FLAG_ENTER_ALWAYS_MASK);
-                        updated = true;
-                    }
-                }
-            } catch (Throwable ignored) {
-                // Ignore inaccessible or non-matching LayoutParams.
-            }
-            if (updated) {
-                child.setLayoutParams(lp);
-            }
-        }
-    }
-
-    private static void collapseAppBar(ViewGroup appBar) {
-        Method method = resolveAppBarSetExpanded(appBar.getClass());
-        if (method == null) {
-            return;
-        }
-        try {
-            if (cachedAppBarSetExpandedArity == 3) {
-                method.invoke(appBar, Boolean.FALSE, Boolean.FALSE, Boolean.TRUE);
-            } else {
-                method.invoke(appBar, Boolean.FALSE, Boolean.FALSE);
-            }
-        } catch (Throwable ignored) {
-            // Ignore invocation failures on unexpected Material versions.
-        }
-    }
-
-    private static Method resolveAppBarSetExpanded(Class<?> appBarClass) {
-        if (appBarSetExpandedSearched) {
-            return cachedAppBarSetExpanded;
-        }
-        appBarSetExpandedSearched = true;
-
-        Class<?> cls = appBarClass;
-        while (cls != null && cls != ViewGroup.class && cls != View.class) {
-            if (cls.getName().endsWith(".AppBarLayout")) {
-                Method twoArg = null;
-                Method threeArg = null;
-                for (Method m : cls.getDeclaredMethods()) {
-                    if (m.getReturnType() != void.class || Modifier.isStatic(m.getModifiers())) {
-                        continue;
-                    }
-                    Class<?>[] params = m.getParameterTypes();
-                    if (params.length == 3
-                            && params[0] == boolean.class
-                            && params[1] == boolean.class
-                            && params[2] == boolean.class) {
-                        threeArg = m;
-                    } else if (params.length == 2
-                            && params[0] == boolean.class
-                            && params[1] == boolean.class) {
-                        if ("setExpanded".equals(m.getName()) || twoArg == null) {
-                            twoArg = m;
-                        }
-                    }
-                }
-                if (threeArg != null) {
-                    threeArg.setAccessible(true);
-                    cachedAppBarSetExpanded = threeArg;
-                    cachedAppBarSetExpandedArity = 3;
-                    return threeArg;
-                }
-                if (twoArg != null) {
-                    twoArg.setAccessible(true);
-                    cachedAppBarSetExpanded = twoArg;
-                    cachedAppBarSetExpandedArity = 2;
-                    return twoArg;
-                }
-                break;
-            }
-            cls = cls.getSuperclass();
-        }
-        return null;
+        return isEmojiCategoryHeader(scrollContainer, touchedItem)
+                ? KEY_EMOJI_HEADER
+                : KEY_EMOJI_AREA;
     }
 
     private static ViewGroup findTouchedVerticalScrollContainer(
@@ -1295,10 +1099,7 @@ public final class SwipeSelectionHelper {
         return false;
     }
 
-    private static boolean isEmojiCategoryHeader(
-            ViewGroup container,
-            View item,
-            float maxHeaderHeightPx) {
+    private static boolean isEmojiCategoryHeader(ViewGroup container, View item) {
         if (item instanceof EditText) {
             return false;
         }
@@ -1308,7 +1109,7 @@ public final class SwipeSelectionHelper {
             return false;
         }
         int itemHeight = item.getHeight();
-        if (itemHeight <= 0 || itemHeight > maxHeaderHeightPx) {
+        if (itemHeight <= 0 || itemHeight > maxEmojiHeaderHeightPx) {
             return false;
         }
         // Reject full-width rows that hold multiple emoji cells.
@@ -1500,7 +1301,4 @@ public final class SwipeSelectionHelper {
         return null;
     }
 
-    private static float dpToPx(View view, float dp) {
-        return dp * view.getResources().getDisplayMetrics().density;
-    }
 }
