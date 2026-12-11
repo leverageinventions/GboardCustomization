@@ -5,13 +5,10 @@ import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.bytecodePatch
-import com.android.tools.smali.dexlib2.Opcode
 
 private const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
 private const val SOFT_KEYBOARD_VIEW =
     "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyboardView;"
-private const val APP_BAR_LAYOUT =
-    "Lcom/google/android/material/appbar/AppBarLayout;"
 private const val SWIPE_HELPER =
     "Lcom/custom/gboard/extension/SwipeSelectionHelper;"
 
@@ -24,7 +21,7 @@ private object StartInputViewFingerprint : Fingerprint(
 @Suppress("unused")
 val swipeSelectionPatch = bytecodePatch(
     name = "SwipeSelection",
-    description = "Swipe horizontally across the keyboard (including the Emoji panel) to move the cursor linearly, drag from Shift/Delete for granular selection, and keep Emoji Kitchen collapsed at the top of the emoji list.",
+    description = "Swipe horizontally across the keyboard (including the Emoji panel) to move the cursor linearly, tap emoji category headers or empty grid areas for Space, and drag from Shift/Delete for granular selection.",
 ) {
     compatibleWith(Compatibility(name = "Gboard", packageName = GBOARD_PACKAGE))
     extendWith("extensions/gboard-custom-actions.mpe")
@@ -70,35 +67,5 @@ val swipeSelectionPatch = bytecodePatch(
                 :swipe_selection_passthrough
             """.trimIndent(),
         )
-
-        // 3. Pin Emoji Kitchen AppBarLayout to the top (remove ENTER_ALWAYS) and start collapsed.
-        runCatching { mutableClassDefBy(APP_BAR_LAYOUT) }
-            .getOrNull()
-            ?.methods
-            ?.firstOrNull { method ->
-                method.name == "onAttachedToWindow" &&
-                    method.parameterTypes.isEmpty() &&
-                    method.returnType == "V"
-            }?.let { attachMethod ->
-                val impl = attachMethod.implementation ?: return@let
-                val invokeOp = if (impl.registerCount >= 16) {
-                    "invoke-static/range {p0 .. p0}"
-                } else {
-                    "invoke-static {p0}"
-                }
-                impl.instructions
-                    .withIndex()
-                    .filter { it.value.opcode == Opcode.RETURN_VOID }
-                    .map { it.index }
-                    .reversed()
-                    .forEach { returnIndex ->
-                        attachMethod.addInstructions(
-                            returnIndex,
-                            """
-                                $invokeOp, $SWIPE_HELPER->onAppBarAttached(Landroid/view/ViewGroup;)V
-                            """.trimIndent(),
-                        )
-                    }
-            }
     }
 }
