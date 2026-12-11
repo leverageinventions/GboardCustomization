@@ -4,6 +4,8 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AbsListView;
@@ -23,6 +25,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Runtime helper for FavemojiPatch.
@@ -53,6 +56,8 @@ public final class FavemojiHelper {
     // Cached Emoji Kitchen AppBarLayout, RecyclerView rename target, and reflection handles.
     private static WeakReference<ViewGroup> activeEmojiAppBarRef = new WeakReference<>(null);
     private static WeakReference<ViewGroup> attachedRenameRecyclerRef = new WeakReference<>(null);
+    private static final WeakHashMap<TextView, Boolean> watchedHeaderViews =
+            new WeakHashMap<TextView, Boolean>();
     private static Method cachedAppBarSetExpanded = null;
     private static int cachedAppBarSetExpandedArity = 0;
     private static boolean appBarSetExpandedSearched = false;
@@ -177,8 +182,17 @@ public final class FavemojiHelper {
     }
 
     private static void applyFavoriteEmojiTitle(ViewGroup emojiRecycler) {
+        int halfWidth = emojiRecycler.getWidth() / 2;
         for (int i = 0; i < emojiRecycler.getChildCount(); i++) {
-            renameRecentHeaderInView(emojiRecycler.getChildAt(i));
+            View child = emojiRecycler.getChildAt(i);
+            if (child == null) {
+                continue;
+            }
+            // Skip narrow emoji cells in a single integer compare; category headers span the row.
+            if (halfWidth > 0 && child.getWidth() > 0 && child.getWidth() < halfWidth) {
+                continue;
+            }
+            renameRecentHeaderInView(child);
         }
     }
 
@@ -187,12 +201,39 @@ public final class FavemojiHelper {
             return;
         }
         attachedRenameRecyclerRef = new WeakReference<>(emojiRecycler);
+
+        // Catch initial async adapter layout and panel switches (Letters/GIFs/Stickers -> Emoji).
+        emojiRecycler.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(
+                    View v, int left, int top, int right, int bottom,
+                    int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if (CustomSettingsHelper.isFavemojiActive()) {
+                    applyFavoriteEmojiTitle(emojiRecycler);
+                }
+            }
+        });
+
+        // Attach watchers to newly created header ViewHolders as they enter the RecyclerView.
         emojiRecycler.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
             @Override
-            public void onChildViewAdded(View parent, View child) {
-                if (CustomSettingsHelper.isFavemojiActive()) {
-                    renameRecentHeaderInView(child);
+            public void onChildViewAdded(View parent, final View child) {
+                if (!CustomSettingsHelper.isFavemojiActive() || child == null) {
+                    return;
                 }
+                int halfWidth = emojiRecycler.getWidth() / 2;
+                if (halfWidth > 0 && child.getWidth() > 0 && child.getWidth() < halfWidth) {
+                    return;
+                }
+                renameRecentHeaderInView(child);
+                child.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (CustomSettingsHelper.isFavemojiActive()) {
+                            renameRecentHeaderInView(child);
+                        }
+                    }
+                });
             }
 
             @Override
@@ -207,17 +248,38 @@ public final class FavemojiHelper {
             return;
         }
         if (view instanceof TextView) {
-            TextView tv = (TextView) view;
+            final TextView tv = (TextView) view;
             CharSequence text = tv.getText();
-            if (text != null && RECENT_EMOJI_LABEL.equals(text.toString())) {
+            if (text != null && RECENT_EMOJI_LABEL.equals(text.toString().trim())) {
                 tv.setText(FAVORITE_EMOJI_LABEL);
+            }
+            if (!watchedHeaderViews.containsKey(tv)) {
+                watchedHeaderViews.put(tv, Boolean.TRUE);
+                tv.addTextChangedListener(new TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                    }
+
+                    @Override
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    }
+
+                    @Override
+                    public void afterTextChanged(Editable s) {
+                        if (s != null
+                                && CustomSettingsHelper.isFavemojiActive()
+                                && RECENT_EMOJI_LABEL.equals(s.toString().trim())) {
+                            tv.setText(FAVORITE_EMOJI_LABEL);
+                        }
+                    }
+                });
             }
             return;
         }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             int count = group.getChildCount();
-            if (count > 3) {
+            if (count > 4) {
                 return;
             }
             for (int i = 0; i < count; i++) {
