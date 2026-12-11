@@ -20,6 +20,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
+import java.text.BreakIterator;
 import java.util.Locale;
 
 public final class SwipeSelectionHelper {
@@ -127,6 +128,7 @@ public final class SwipeSelectionHelper {
     private static int selectionAnchor = 0;
     private static int selectionFocus = 0;
     private static int selectionTextLength = 0;
+    private static BreakIterator selectionBreakIterator = null;
 
     // Remembers where a SwipeSelection selection started so Spacebar hold acts as Cancel.
     private static int lastSelectionOrigin = -1;
@@ -173,7 +175,12 @@ public final class SwipeSelectionHelper {
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         keyCancelledEarly = false;
+        clearExactSelectionState();
+    }
+
+    private static void clearExactSelectionState() {
         useExactSelectionRange = false;
+        selectionBreakIterator = null;
     }
 
     /**************************************************************************
@@ -422,7 +429,7 @@ public final class SwipeSelectionHelper {
         initialKeyType = KEY_IGNORED;
         activePointerId = MotionEvent.INVALID_POINTER_ID;
         keyCancelledEarly = false;
-        useExactSelectionRange = false;
+        clearExactSelectionState();
 
         if (wasActive || wasKeyCancelled) {
             if (pendingDown != null) {
@@ -491,7 +498,7 @@ public final class SwipeSelectionHelper {
         activeAxis = axis;
         lastStepX = currentX;
         lastStepY = currentY;
-        useExactSelectionRange = false;
+        clearExactSelectionState();
 
         boolean collapsedSelection = false;
         if (initialKeyType == KEY_SHIFT || initialKeyType == KEY_DELETE) {
@@ -628,7 +635,7 @@ public final class SwipeSelectionHelper {
     }
 
     private static void initializeHorizontalSelection(ViewGroup keyboardView, boolean movingRight) {
-        useExactSelectionRange = false;
+        clearExactSelectionState();
         InputConnection connection = resolveInputConnection(keyboardView);
         if (connection == null) {
             return;
@@ -640,7 +647,11 @@ public final class SwipeSelectionHelper {
                     && extracted.text != null
                     && extracted.selectionStart >= 0
                     && extracted.selectionEnd >= 0) {
-                selectionTextLength = extracted.text.length();
+                String text = extracted.text.toString();
+                selectionTextLength = text.length();
+                selectionBreakIterator = BreakIterator.getCharacterInstance();
+                selectionBreakIterator.setText(text);
+
                 int selMin = Math.min(extracted.selectionStart, extracted.selectionEnd);
                 int selMax = Math.max(extracted.selectionStart, extracted.selectionEnd);
                 selMin = Math.max(0, Math.min(selectionTextLength, selMin));
@@ -664,7 +675,7 @@ public final class SwipeSelectionHelper {
                 useExactSelectionRange = true;
             }
         } catch (Throwable ignored) {
-            useExactSelectionRange = false;
+            clearExactSelectionState();
         }
     }
 
@@ -776,7 +787,7 @@ public final class SwipeSelectionHelper {
 
         if (isSelecting) {
             if (useExactSelectionRange) {
-                int nextFocus = Math.max(0, Math.min(selectionTextLength, selectionFocus + steps));
+                int nextFocus = stepGraphemeFocus(selectionFocus, steps);
                 if (nextFocus != selectionFocus) {
                     selectionFocus = nextFocus;
                     int start = Math.min(selectionAnchor, selectionFocus);
@@ -785,7 +796,7 @@ public final class SwipeSelectionHelper {
                         // Always pass ordered [min, max] for universal editor compatibility.
                         connection.setSelection(start, end);
                     } catch (Throwable ignored) {
-                        useExactSelectionRange = false;
+                        clearExactSelectionState();
                         sendDpadKeyEvents(connection, keyCode, Math.abs(steps), true);
                     }
                 }
@@ -796,6 +807,44 @@ public final class SwipeSelectionHelper {
         }
 
         sendDpadKeyEvents(connection, keyCode, Math.abs(steps), false);
+    }
+
+    private static int stepGraphemeFocus(int currentFocus, int steps) {
+        int pos = Math.max(0, Math.min(selectionTextLength, currentFocus));
+        if (steps == 0 || selectionTextLength == 0) {
+            return pos;
+        }
+        BreakIterator iterator = selectionBreakIterator;
+        if (iterator == null) {
+            return Math.max(0, Math.min(selectionTextLength, pos + steps));
+        }
+        int remaining = Math.abs(steps);
+        if (steps > 0) {
+            if (pos >= selectionTextLength) {
+                return selectionTextLength;
+            }
+            int next = iterator.following(pos);
+            while (remaining > 0 && next != BreakIterator.DONE) {
+                pos = next;
+                remaining--;
+                if (remaining > 0) {
+                    next = iterator.next();
+                }
+            }
+            return pos;
+        }
+        if (pos <= 0) {
+            return 0;
+        }
+        int prev = iterator.preceding(pos);
+        while (remaining > 0 && prev != BreakIterator.DONE) {
+            pos = prev;
+            remaining--;
+            if (remaining > 0) {
+                prev = iterator.previous();
+            }
+        }
+        return pos;
     }
 
     private static void dispatchVerticalSteps(ViewGroup keyboardView, int steps) {
@@ -960,13 +1009,40 @@ public final class SwipeSelectionHelper {
         }
 
         View touchedItem = findDirectChildAt(scrollContainer, rawX, rawY);
-        if (touchedItem == null) {
+        if (touchedItem == null
+                || isEmojiCategoryHeader(scrollContainer, touchedItem)
+                || isEmptyPlaceholderItem(touchedItem)) {
             return KEY_EMOJI_HEADER;
         }
+        return KEY_EMOJI_AREA;
+    }
 
-        return isEmojiCategoryHeader(scrollContainer, touchedItem)
-                ? KEY_EMOJI_HEADER
-                : KEY_EMOJI_AREA;
+    private static boolean isEmptyPlaceholderItem(View view) {
+        if (view.isClickable() || view.isLongClickable() || containsEmojiToken(view)) {
+            return false;
+        }
+        CharSequence desc = view.getContentDescription();
+        if (desc != null && desc.length() > 0) {
+            return false;
+        }
+        if (view instanceof TextView) {
+            CharSequence text = ((TextView) view).getText();
+            if (text != null && text.length() > 0) {
+                return false;
+            }
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child != null
+                        && child.getVisibility() == View.VISIBLE
+                        && !isEmptyPlaceholderItem(child)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static ViewGroup findTouchedVerticalScrollContainer(
