@@ -21,7 +21,7 @@ private object StartInputViewFingerprint : Fingerprint(
 @Suppress("unused")
 val swipeSelectionPatch = bytecodePatch(
     name = "SwipeSelection",
-    description = "Swipe horizontally across the keyboard to move the cursor linearly, or drag from Shift/Delete for granular character selection.",
+    description = "Swipe horizontally across the keyboard (including the Emoji panel) to move the cursor linearly, or drag from Shift/Delete for granular character selection.",
 ) {
     compatibleWith(Compatibility(name = "Gboard", packageName = GBOARD_PACKAGE))
     extendWith("extensions/gboard-custom-actions.mpe")
