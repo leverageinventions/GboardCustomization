@@ -3,7 +3,8 @@ package com.custom.gboard
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.Compatibility
-import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import com.android.tools.smali.dexlib2.Opcode
 
 private const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
@@ -19,7 +20,7 @@ private val favemojiStartInputViewFingerprint = Fingerprint(
 )
 
 @Suppress("unused")
-val favemojiPatch = bytecodePatch(
+val favemojiPatch = patch(
     name = "Favemoji",
     description = "Pins your favorite emojis in Gboard's Recent Emojis tab in exact order, renames Recent Emoji to Favorite Emoji when active, and optionally keeps Emoji Kitchen collapsed at the top.",
 ) {
