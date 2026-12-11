@@ -5,7 +5,6 @@ import android.content.ContextWrapper;
 import android.content.res.Resources;
 import android.inputmethodservice.InputMethodService;
 import android.os.SystemClock;
-import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -22,7 +21,9 @@ import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Locale;
 
 public final class SwipeSelectionHelper {
@@ -63,8 +64,10 @@ public final class SwipeSelectionHelper {
     private static final float MIN_EMOJI_HEADER_WIDTH_RATIO = 0.75f;
     private static final float EMPTY_EMOJI_GAP_MARGIN_DP = 4.0f;
 
-    // Temporary one-shot log tag for inspecting Emoji Kitchen view hierarchy.
-    private static final String EMOJI_DIAG_TAG = "GboardTweaksEmoji";
+    // Material AppBarLayout.LayoutParams scroll flag bitmasks.
+    private static final int APPBAR_SCROLL_FLAG_SCROLL = 0x01;
+    private static final int APPBAR_SCROLL_FLAG_ENTER_ALWAYS_MASK = 0x0C;
+    private static final int APPBAR_SCROLL_FLAG_VALID_MASK = 0x3F;
 
     // Hold guards before yielding to Gboard long-press popups or native Delete repeat.
     private static final long LETTER_LONG_PRESS_GUARD_MS = 220L;
@@ -134,8 +137,11 @@ public final class SwipeSelectionHelper {
     // Remembers where a SwipeSelection selection started so Spacebar hold acts as Cancel.
     private static int lastSelectionOrigin = -1;
 
-    // One-shot diagnostic guard so the emoji panel hierarchy is logged at most once per process.
-    private static boolean emojiHierarchyLogged = false;
+    // Cached Emoji Kitchen AppBarLayout and its resolved setExpanded method.
+    private static WeakReference<ViewGroup> activeEmojiAppBarRef = new WeakReference<>(null);
+    private static Method cachedAppBarSetExpanded = null;
+    private static int cachedAppBarSetExpandedArity = 0;
+    private static boolean appBarSetExpandedSearched = false;
 
     private SwipeSelectionHelper() {
     }
@@ -150,6 +156,27 @@ public final class SwipeSelectionHelper {
         }
         lastSelectionOrigin = -1;
         resetState();
+        ViewGroup emojiAppBar = activeEmojiAppBarRef.get();
+        if (emojiAppBar != null && emojiAppBar.isAttachedToWindow()) {
+            onAppBarAttached(emojiAppBar);
+        }
+    }
+
+    public static void onAppBarAttached(final ViewGroup appBar) {
+        if (appBar == null) {
+            return;
+        }
+        appBar.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!appBar.isAttachedToWindow() || !isEmojiKitchenAppBar(appBar)) {
+                    return;
+                }
+                activeEmojiAppBarRef = new WeakReference<>(appBar);
+                stripEnterAlwaysFlags(appBar);
+                collapseAppBar(appBar);
+            }
+        });
     }
 
     public static void resetState() {
@@ -947,7 +974,6 @@ public final class SwipeSelectionHelper {
             return KEY_IGNORED;
         }
 
-        logEmojiHierarchyOnce(scrollContainer);
 
         float gapMarginPx = dpToPx(keyboardView, EMPTY_EMOJI_GAP_MARGIN_DP);
         View touchedItem = findDirectChildAt(scrollContainer, rawX, rawY);
@@ -1024,105 +1050,119 @@ public final class SwipeSelectionHelper {
         return false;
     }
 
-    private static void logEmojiHierarchyOnce(ViewGroup scrollContainer) {
-        if (emojiHierarchyLogged) {
-            return;
+    private static boolean isEmojiKitchenAppBar(ViewGroup appBar) {
+        if (!(appBar.getParent() instanceof ViewGroup)) {
+            return false;
         }
-        emojiHierarchyLogged = true;
-        try {
-            View top = scrollContainer;
-            for (int up = 0; up < 5; up++) {
-                if (top.getParent() instanceof View) {
-                    top = (View) top.getParent();
-                } else {
-                    break;
+        ViewGroup parent = (ViewGroup) appBar.getParent();
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View sibling = parent.getChildAt(i);
+            if (sibling != null && sibling != appBar) {
+                String cls = sibling.getClass().getName();
+                if (cls.contains("EmojiPicker") || containsEmojiToken(sibling)) {
+                    return true;
                 }
             }
-            Log.i(EMOJI_DIAG_TAG, "=== Emoji Hierarchy Dump Start ===");
-            int[] lineCounter = new int[] {0};
-            logViewNodeRecursive(top, scrollContainer, 0, lineCounter);
-            Log.i(EMOJI_DIAG_TAG, "=== Emoji Hierarchy Dump End ===");
-        } catch (Throwable ignored) {
-            // Never disrupt touch handling during diagnostic logging.
+        }
+        return false;
+    }
+
+    private static void stripEnterAlwaysFlags(ViewGroup appBar) {
+        for (int i = 0; i < appBar.getChildCount(); i++) {
+            View child = appBar.getChildAt(i);
+            if (child == null) {
+                continue;
+            }
+            ViewGroup.LayoutParams lp = child.getLayoutParams();
+            if (lp == null) {
+                continue;
+            }
+            boolean updated = false;
+            try {
+                for (Field field : lp.getClass().getDeclaredFields()) {
+                    if (field.getType() != int.class || Modifier.isStatic(field.getModifiers())) {
+                        continue;
+                    }
+                    field.setAccessible(true);
+                    int flags = field.getInt(lp);
+                    if ((flags & APPBAR_SCROLL_FLAG_SCROLL) != 0
+                            && (flags & APPBAR_SCROLL_FLAG_ENTER_ALWAYS_MASK) != 0
+                            && (flags & ~APPBAR_SCROLL_FLAG_VALID_MASK) == 0) {
+                        field.setInt(lp, flags & ~APPBAR_SCROLL_FLAG_ENTER_ALWAYS_MASK);
+                        updated = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Ignore inaccessible or non-matching LayoutParams.
+            }
+            if (updated) {
+                child.setLayoutParams(lp);
+            }
         }
     }
 
-    private static void logViewNodeRecursive(
-            View view,
-            ViewGroup scrollContainer,
-            int depth,
-            int[] lineCounter) {
-        if (view == null || depth > 7 || lineCounter[0] >= 100) {
+    private static void collapseAppBar(ViewGroup appBar) {
+        Method method = resolveAppBarSetExpanded(appBar.getClass());
+        if (method == null) {
             return;
         }
-        lineCounter[0]++;
-
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < depth; i++) {
-            sb.append("  ");
-        }
-        String className = view.getClass().getName();
-        Class<?> superCls = view.getClass().getSuperclass();
-        String superName = superCls != null ? superCls.getSimpleName() : "none";
-        String idName = getResourceEntryNameSafe(view);
-        view.getLocationOnScreen(TEMP_LOC);
-        char vis = view.getVisibility() == View.VISIBLE ? 'V'
-                : (view.getVisibility() == View.INVISIBLE ? 'I' : 'G');
-
-        sb.append(className)
-                .append(" (super=").append(superName).append(")")
-                .append(" id=").append(idName != null ? idName : "-")
-                .append(" ").append(view.getWidth()).append("x").append(view.getHeight())
-                .append("@y=").append(TEMP_LOC[1])
-                .append(" vis=").append(vis);
-
-        if (view == scrollContainer) {
-            sb.append(" [EMOJI_GRID]");
-        }
-
-        ViewGroup.LayoutParams lp = view.getLayoutParams();
-        if (lp != null) {
-            sb.append(" lp=").append(lp.getClass().getSimpleName());
-            try {
-                Method getFlags = lp.getClass().getMethod("getScrollFlags");
-                Object flagsVal = getFlags.invoke(lp);
-                if (flagsVal instanceof Integer) {
-                    sb.append(" scrollFlags=0x").append(Integer.toHexString((Integer) flagsVal));
-                }
-            } catch (Throwable ignored) {
-                // Not an AppBarLayout.LayoutParams instance.
-            }
-        }
-
         try {
-            view.getClass().getMethod("setExpanded", boolean.class, boolean.class);
-            sb.append(" [hasSetExpanded]");
+            if (cachedAppBarSetExpandedArity == 3) {
+                method.invoke(appBar, Boolean.FALSE, Boolean.FALSE, Boolean.TRUE);
+            } else {
+                method.invoke(appBar, Boolean.FALSE, Boolean.FALSE);
+            }
         } catch (Throwable ignored) {
-            // Not an AppBarLayout instance.
+            // Ignore invocation failures on unexpected Material versions.
         }
+    }
 
-        if (view instanceof TextView) {
-            CharSequence text = ((TextView) view).getText();
-            if (text != null && text.length() > 0) {
-                String s = text.toString().replace('\n', ' ');
-                if (s.length() > 24) {
-                    s = s.substring(0, 24);
+    private static Method resolveAppBarSetExpanded(Class<?> appBarClass) {
+        if (appBarSetExpandedSearched) {
+            return cachedAppBarSetExpanded;
+        }
+        appBarSetExpandedSearched = true;
+
+        Class<?> cls = appBarClass;
+        while (cls != null && cls != ViewGroup.class && cls != View.class) {
+            if (cls.getName().endsWith(".AppBarLayout")) {
+                Method twoArg = null;
+                Method threeArg = null;
+                for (Method m : cls.getDeclaredMethods()) {
+                    if (m.getReturnType() != void.class || Modifier.isStatic(m.getModifiers())) {
+                        continue;
+                    }
+                    Class<?>[] params = m.getParameterTypes();
+                    if (params.length == 3
+                            && params[0] == boolean.class
+                            && params[1] == boolean.class
+                            && params[2] == boolean.class) {
+                        threeArg = m;
+                    } else if (params.length == 2
+                            && params[0] == boolean.class
+                            && params[1] == boolean.class) {
+                        if ("setExpanded".equals(m.getName()) || twoArg == null) {
+                            twoArg = m;
+                        }
+                    }
                 }
-                sb.append(" text=\"").append(s).append("\"");
+                if (threeArg != null) {
+                    threeArg.setAccessible(true);
+                    cachedAppBarSetExpanded = threeArg;
+                    cachedAppBarSetExpandedArity = 3;
+                    return threeArg;
+                }
+                if (twoArg != null) {
+                    twoArg.setAccessible(true);
+                    cachedAppBarSetExpanded = twoArg;
+                    cachedAppBarSetExpandedArity = 2;
+                    return twoArg;
+                }
+                break;
             }
+            cls = cls.getSuperclass();
         }
-
-        Log.i(EMOJI_DIAG_TAG, sb.toString());
-
-        if (view instanceof ViewGroup) {
-            ViewGroup group = (ViewGroup) view;
-            int childLimit = (view == scrollContainer)
-                    ? Math.min(group.getChildCount(), 3)
-                    : group.getChildCount();
-            for (int i = 0; i < childLimit; i++) {
-                logViewNodeRecursive(group.getChildAt(i), scrollContainer, depth + 1, lineCounter);
-            }
-        }
+        return null;
     }
 
     private static ViewGroup findTouchedVerticalScrollContainer(
