@@ -67,6 +67,8 @@ public final class CustomSettingsHelper {
     private static final String KEY_COLLAPSE_EMOJI_KITCHEN = "collapse_emoji_kitchen";
     private static final String KEY_HIDE_UNDO_SUGGESTIONS = "hide_undo_suggestions";
     private static final String KEY_GEMINI_API_KEY = "gemini_api_key";
+    private static final String KEY_GEMINI_ACTION_1_PROMPT = "gemini_action_1_prompt";
+    private static final String KEY_GEMINI_ACTION_2_PROMPT = "gemini_action_2_prompt";
 
     // Unique SAF request codes (distinct from Jason's 0x4742/0x4743).
     private static final int REQUEST_EXPORT_BACKUP_JSON = 0x5457;
@@ -106,6 +108,8 @@ public final class CustomSettingsHelper {
     private static volatile boolean cachedCollapseEmojiKitchen = false;
     private static volatile boolean cachedHideUndoSuggestions = false;
     private static volatile String cachedGeminiApiKey = "";
+    private static volatile String cachedGeminiAction1Prompt = "";
+    private static volatile String cachedGeminiAction2Prompt = "";
 
     // Transient SAF state cleared immediately once the document picker finishes.
     private static String pendingExportJson = null;
@@ -188,6 +192,10 @@ public final class CustomSettingsHelper {
         cachedHideUndoSuggestions = prefs.getBoolean(KEY_HIDE_UNDO_SUGGESTIONS, false);
         String apiKey = prefs.getString(KEY_GEMINI_API_KEY, "");
         cachedGeminiApiKey = apiKey != null ? apiKey : "";
+        String action1Prompt = prefs.getString(KEY_GEMINI_ACTION_1_PROMPT, "");
+        cachedGeminiAction1Prompt = action1Prompt != null ? action1Prompt : "";
+        String action2Prompt = prefs.getString(KEY_GEMINI_ACTION_2_PROMPT, "");
+        cachedGeminiAction2Prompt = action2Prompt != null ? action2Prompt : "";
         cacheLoaded = true;
     }
 
@@ -249,6 +257,20 @@ public final class CustomSettingsHelper {
             reloadCache(appContext);
         }
         return cachedGeminiApiKey != null ? cachedGeminiApiKey : "";
+    }
+
+    public static String getGeminiAction1Prompt() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedGeminiAction1Prompt != null ? cachedGeminiAction1Prompt : "";
+    }
+
+    public static String getGeminiAction2Prompt() {
+        if (!cacheLoaded && appContext != null) {
+            reloadCache(appContext);
+        }
+        return cachedGeminiAction2Prompt != null ? cachedGeminiAction2Prompt : "";
     }
 
     public static Object applyFlagOverride(String flagName, Object stockResult) {
@@ -327,7 +349,9 @@ public final class CustomSettingsHelper {
             String favemojiList,
             boolean collapseEmojiKitchen,
             boolean hideUndoSuggestions,
-            String apiKey) {
+            String apiKey,
+            String geminiAction1Prompt,
+            String geminiAction2Prompt) {
         if (context == null) {
             return null;
         }
@@ -371,6 +395,16 @@ public final class CustomSettingsHelper {
                 String safeKey = apiKey.trim();
                 cachedGeminiApiKey = safeKey;
                 editor.putString(KEY_GEMINI_API_KEY, safeKey);
+            }
+            if (geminiAction1Prompt != null) {
+                String safePrompt1 = geminiAction1Prompt.trim();
+                cachedGeminiAction1Prompt = safePrompt1;
+                editor.putString(KEY_GEMINI_ACTION_1_PROMPT, safePrompt1);
+            }
+            if (geminiAction2Prompt != null) {
+                String safePrompt2 = geminiAction2Prompt.trim();
+                cachedGeminiAction2Prompt = safePrompt2;
+                editor.putString(KEY_GEMINI_ACTION_2_PROMPT, safePrompt2);
             }
         }
         editor.commit();
@@ -498,6 +532,8 @@ public final class CustomSettingsHelper {
         // =====================================================================
         final EditText[] snippetInputs = showKeyShortcutSection ? new EditText[10] : null;
         final EditText apiKeyInput;
+        final EditText geminiAction1Input;
+        final EditText geminiAction2Input;
         final Material3SwitchView undoSwitch;
         if (showKeyShortcutSection) {
             content.addView(createExternalSectionSubtitle(
@@ -505,11 +541,13 @@ public final class CustomSettingsHelper {
             hasPreviousSection = true;
 
             LinearLayout snippetsCard = createSectionCard(activity, cardBg);
-            snippetsCard.addView(createItemTitle(activity, "Number Key Snippets (0-9)", primaryText));
-            snippetsCard.addView(createHelperText(
-                    activity,
-                    "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload (top-right) to apply.",
-                    helperText));
+
+            // --- Item 1.1: Number Key Snippets (0-9) [collapsible, collapsed by default] ---
+            LinearLayout snippetsBody = new LinearLayout(activity);
+            snippetsBody.setOrientation(LinearLayout.VERTICAL);
+            snippetsBody.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
 
             for (int i = 0; i < 10; i++) {
                 LinearLayout row = new LinearLayout(activity);
@@ -548,18 +586,21 @@ public final class CustomSettingsHelper {
                 row.addView(input);
 
                 snippetInputs[i] = input;
-                snippetsCard.addView(row);
+                snippetsBody.addView(row);
             }
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Number Key Snippets (0-9)",
+                    "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload (top-right) to apply.",
+                    snippetsBody,
+                    primaryText,
+                    helperText,
+                    rippleColor);
 
             snippetsCard.addView(createInnerDivider(activity, dividerColor));
 
-            // --- Item 1.2: Gemini API Key (used by AI-powered KeyShortcut actions) ---
-            snippetsCard.addView(createItemTitle(activity, "Gemini API Key", primaryText));
-            snippetsCard.addView(createHelperText(
-                    activity,
-                    "Used by AI-powered KeyShortcut actions. Stored privately on this device only.",
-                    helperText));
-
+            // --- Item 1.2: Gemini API Key [collapsible, collapsed by default] ---
             LinearLayout apiRow = new LinearLayout(activity);
             apiRow.setOrientation(LinearLayout.HORIZONTAL);
             apiRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -608,11 +649,57 @@ public final class CustomSettingsHelper {
                 }
             });
             apiRow.addView(toggleButton);
-            snippetsCard.addView(apiRow);
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Gemini API Key",
+                    "Used by AI-powered KeyShortcut actions. Stored privately on this device only.",
+                    apiRow,
+                    primaryText,
+                    helperText,
+                    rippleColor);
 
             snippetsCard.addView(createInnerDivider(activity, dividerColor));
 
-            // --- Item 1.3: Hide Undo/Redo suggestions toggle ---
+            // --- Item 1.3: Gemini Action 1 [collapsible, min 5 lines, unbounded, no word wrap] ---
+            geminiAction1Input = createSystemPromptInput(
+                    activity,
+                    getGeminiAction1Prompt(),
+                    primaryText,
+                    hintText,
+                    inputBg);
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Gemini Action 1",
+                    "System instructions sent to Gemini for Action 1.",
+                    geminiAction1Input,
+                    primaryText,
+                    helperText,
+                    rippleColor);
+
+            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+
+            // --- Item 1.4: Gemini Action 2 [collapsible, min 5 lines, unbounded, no word wrap] ---
+            geminiAction2Input = createSystemPromptInput(
+                    activity,
+                    getGeminiAction2Prompt(),
+                    primaryText,
+                    hintText,
+                    inputBg);
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Gemini Action 2",
+                    "System instructions sent to Gemini for Action 2.",
+                    geminiAction2Input,
+                    primaryText,
+                    helperText,
+                    rippleColor);
+
+            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+
+            // --- Item 1.5: Hide Undo/Redo suggestions toggle (always visible) ---
             LinearLayout undoRow = new LinearLayout(activity);
             undoRow.setOrientation(LinearLayout.HORIZONTAL);
             undoRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -648,6 +735,8 @@ public final class CustomSettingsHelper {
             content.addView(snippetsCard);
         } else {
             apiKeyInput = null;
+            geminiAction1Input = null;
+            geminiAction2Input = null;
             undoSwitch = null;
         }
 
@@ -834,7 +923,9 @@ public final class CustomSettingsHelper {
                         favemojiInput != null ? favemojiInput.getText().toString() : "",
                         collapseEmojiKitchenSwitch != null && collapseEmojiKitchenSwitch.isChecked(),
                         undoSwitch != null && undoSwitch.isChecked(),
-                        apiKeyInput != null ? apiKeyInput.getText().toString() : null);
+                        apiKeyInput != null ? apiKeyInput.getText().toString() : null,
+                        geminiAction1Input != null ? geminiAction1Input.getText().toString() : null,
+                        geminiAction2Input != null ? geminiAction2Input.getText().toString() : null);
                 if (syncError != null) {
                     Toast.makeText(activity, syncError, Toast.LENGTH_LONG).show();
                 } else {
@@ -872,7 +963,9 @@ public final class CustomSettingsHelper {
                         favemojiInput,
                         collapseEmojiKitchenSwitch,
                         undoSwitch,
-                        apiKeyInput);
+                        apiKeyInput,
+                        geminiAction1Input,
+                        geminiAction2Input);
             }
         });
         backupRow.addView(exportButton);
@@ -894,7 +987,9 @@ public final class CustomSettingsHelper {
                         favemojiInput,
                         collapseEmojiKitchenSwitch,
                         undoSwitch,
-                        apiKeyInput);
+                        apiKeyInput,
+                        geminiAction1Input,
+                        geminiAction2Input);
             }
         });
         backupRow.addView(importButton);
@@ -1338,6 +1433,8 @@ public final class CustomSettingsHelper {
         final Material3SwitchView collapseEmojiKitchenSwitch;
         final Material3SwitchView undoSwitch;
         final EditText apiKeyInput;
+        final EditText geminiAction1Input;
+        final EditText geminiAction2Input;
 
         PendingImportTargets(
                 EditText[] snippetInputs,
@@ -1346,7 +1443,9 @@ public final class CustomSettingsHelper {
                 EditText favemojiInput,
                 Material3SwitchView collapseEmojiKitchenSwitch,
                 Material3SwitchView undoSwitch,
-                EditText apiKeyInput) {
+                EditText apiKeyInput,
+                EditText geminiAction1Input,
+                EditText geminiAction2Input) {
             this.snippetInputs = snippetInputs;
             this.favemojiSwitch = favemojiSwitch;
             this.emojiColumnsInput = emojiColumnsInput;
@@ -1354,6 +1453,8 @@ public final class CustomSettingsHelper {
             this.collapseEmojiKitchenSwitch = collapseEmojiKitchenSwitch;
             this.undoSwitch = undoSwitch;
             this.apiKeyInput = apiKeyInput;
+            this.geminiAction1Input = geminiAction1Input;
+            this.geminiAction2Input = geminiAction2Input;
         }
     }
 
@@ -1366,7 +1467,9 @@ public final class CustomSettingsHelper {
             EditText favemojiInput,
             Material3SwitchView collapseEmojiKitchenSwitch,
             Material3SwitchView undoSwitch,
-            EditText apiKeyInput) {
+            EditText apiKeyInput,
+            EditText geminiAction1Input,
+            EditText geminiAction2Input) {
         try {
             JSONObject root = new JSONObject();
             JSONObject snippetsObj = new JSONObject();
@@ -1395,6 +1498,14 @@ public final class CustomSettingsHelper {
                     undoSwitch != null ? undoSwitch.isChecked() : isHideUndoSuggestionsEnabled());
             root.put("geminiApiKey",
                     apiKeyInput != null ? apiKeyInput.getText().toString().trim() : getGeminiApiKey());
+            root.put("geminiAction1Prompt",
+                    geminiAction1Input != null
+                            ? geminiAction1Input.getText().toString().trim()
+                            : getGeminiAction1Prompt());
+            root.put("geminiAction2Prompt",
+                    geminiAction2Input != null
+                            ? geminiAction2Input.getText().toString().trim()
+                            : getGeminiAction2Prompt());
 
             pendingExportJson = root.toString(2);
             String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
@@ -1424,7 +1535,9 @@ public final class CustomSettingsHelper {
             EditText favemojiInput,
             Material3SwitchView collapseEmojiKitchenSwitch,
             Material3SwitchView undoSwitch,
-            EditText apiKeyInput) {
+            EditText apiKeyInput,
+            EditText geminiAction1Input,
+            EditText geminiAction2Input) {
         pendingImportTargets = new PendingImportTargets(
                 snippetInputs,
                 favemojiSwitch,
@@ -1432,7 +1545,9 @@ public final class CustomSettingsHelper {
                 favemojiInput,
                 collapseEmojiKitchenSwitch,
                 undoSwitch,
-                apiKeyInput);
+                apiKeyInput,
+                geminiAction1Input,
+                geminiAction2Input);
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -1573,12 +1688,142 @@ public final class CustomSettingsHelper {
         if (targets.apiKeyInput != null && root.has("geminiApiKey")) {
             targets.apiKeyInput.setText(root.optString("geminiApiKey", ""));
         }
+        if (targets.geminiAction1Input != null && root.has("geminiAction1Prompt")) {
+            targets.geminiAction1Input.setText(root.optString("geminiAction1Prompt", ""));
+        }
+        if (targets.geminiAction2Input != null && root.has("geminiAction2Prompt")) {
+            targets.geminiAction2Input.setText(root.optString("geminiAction2Prompt", ""));
+        }
         Toast.makeText(context, "Imported. Tap Reload (top-right) to apply.", Toast.LENGTH_SHORT).show();
     }
 
     /**************************************************************************
      *                              UI HELPERS                                *
      **************************************************************************/
+
+    private static void addCollapsibleSubsection(
+            Context context,
+            LinearLayout parentCard,
+            String title,
+            String subtitle,
+            final View bodyView,
+            int primaryText,
+            int helperText,
+            int rippleColor) {
+        LinearLayout headerRow = new LinearLayout(context);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        headerRow.setBackground(buildRoundedRipple(context, rippleColor, dp(context, 12)));
+
+        LinearLayout textCol = new LinearLayout(context);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.rightMargin = dp(context, 12);
+        textCol.setLayoutParams(textParams);
+        textCol.addView(createItemTitle(context, title, primaryText));
+        textCol.addView(createHelperText(context, subtitle, helperText));
+        headerRow.addView(textCol);
+
+        final View chevronView = buildChevronView(context, helperText);
+        headerRow.addView(chevronView);
+
+        bodyView.setVisibility(View.GONE);
+        headerRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                boolean expanding = bodyView.getVisibility() != View.VISIBLE;
+                bodyView.setVisibility(expanding ? View.VISIBLE : View.GONE);
+                try {
+                    ObjectAnimator anim = ObjectAnimator.ofFloat(
+                            chevronView,
+                            "rotation",
+                            chevronView.getRotation(),
+                            expanding ? 180f : 0f);
+                    anim.setDuration(180L);
+                    anim.setInterpolator(new AccelerateDecelerateInterpolator());
+                    anim.start();
+                } catch (Throwable ignored) {
+                    chevronView.setRotation(expanding ? 180f : 0f);
+                }
+            }
+        });
+
+        parentCard.addView(headerRow);
+        parentCard.addView(bodyView);
+    }
+
+    private static View buildChevronView(Context context, final int strokeColor) {
+        View chevron = new View(context) {
+            private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path path = new Path();
+
+            {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeCap(Paint.Cap.ROUND);
+                paint.setStrokeJoin(Paint.Join.ROUND);
+                paint.setColor(strokeColor);
+            }
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                super.onDraw(canvas);
+                float cx = getWidth() / 2f;
+                float cy = getHeight() / 2f;
+                float d = getResources().getDisplayMetrics().density;
+                paint.setStrokeWidth(2.0f * d);
+                float halfW = 5.5f * d;
+                float halfH = 3.0f * d;
+                path.reset();
+                path.moveTo(cx - halfW, cy - halfH);
+                path.lineTo(cx, cy + halfH);
+                path.lineTo(cx + halfW, cy - halfH);
+                canvas.drawPath(path, paint);
+            }
+        };
+        int size = dp(context, 32);
+        chevron.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+        return chevron;
+    }
+
+    private static RippleDrawable buildRoundedRipple(Context context, int rippleColor, int radiusPx) {
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(radiusPx);
+        return new RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask);
+    }
+
+    private static EditText createSystemPromptInput(
+            Context context,
+            String initialValue,
+            int textColor,
+            int hintColor,
+            int bgColor) {
+        EditText input = createStyledInput(
+                context,
+                initialValue,
+                "",
+                InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+                textColor,
+                hintColor,
+                bgColor);
+        input.setSingleLine(false);
+        input.setMinLines(5);
+        input.setHorizontallyScrolling(true);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setLineSpacing(0f, 1.2f);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(context, 12);
+        input.setLayoutParams(params);
+        return input;
+    }
 
     private static TextView createExternalSectionSubtitle(
             Context context,
