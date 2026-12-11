@@ -257,6 +257,9 @@ public final class CustomSettingsHelper {
                 return stockResult;
             }
             if (FLAG_UNDO_MAX_CHUNK.equals(flagName)) {
+                if (!isKeyShortcutInstalled()) {
+                    return stockResult;
+                }
                 if (!cacheLoaded) {
                     ensureInitializedFromActivityThread();
                 }
@@ -266,6 +269,9 @@ public final class CustomSettingsHelper {
                 return stockResult;
             }
             if (FLAG_EMOJI_PICKER_COLUMNS.equals(flagName)) {
+                if (!isFavemojiInstalled()) {
+                    return stockResult;
+                }
                 if (!cacheLoaded) {
                     ensureInitializedFromActivityThread();
                 }
@@ -1444,6 +1450,11 @@ public final class CustomSettingsHelper {
             pendingImportTargets = null;
             Toast.makeText(activity, "Failed to open backup file.", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    public static void clearPendingActivityState() {
+        pendingExportJson = null;
+        pendingImportTargets = null;
     }
 
     public static boolean onActivityResult(
