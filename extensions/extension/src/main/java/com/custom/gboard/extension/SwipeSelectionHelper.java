@@ -1104,12 +1104,11 @@ public final class SwipeSelectionHelper {
         if (view instanceof TextView) {
             CharSequence text = ((TextView) view).getText();
             if (text != null && text.length() > 0) {
-                String s = text.toString().replace('
-', ' ');
+                String s = text.toString().replace('\n', ' ');
                 if (s.length() > 24) {
                     s = s.substring(0, 24);
                 }
-                sb.append(" text="").append(s).append(""");
+                sb.append(" text=\"").append(s).append("\"");
             }
         }
 
