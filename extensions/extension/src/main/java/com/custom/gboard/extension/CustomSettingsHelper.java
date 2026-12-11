@@ -70,7 +70,7 @@ public final class CustomSettingsHelper {
     private static final int REQUEST_EXPORT_BACKUP_JSON = 0x5457;
     private static final int REQUEST_IMPORT_BACKUP_JSON = 0x5458;
     private static final String BACKUP_JSON_MIME_TYPE = "application/json";
-    private static final String BACKUP_FILE_PREFIX = "gboard_tweaks_backup_";
+    private static final String BACKUP_FILE_PREFIX = "gboard-tweaks-backup_";
     private static final String BACKUP_FILE_EXTENSION = ".json";
 
     private static final long RESTART_ICON_ROTATION_MS = 700L;
@@ -356,9 +356,11 @@ public final class CustomSettingsHelper {
         cachedHideUndoSuggestions = hideUndoSuggestions;
         editor.putBoolean(KEY_HIDE_UNDO_SUGGESTIONS, hideUndoSuggestions);
 
-        String safeKey = apiKey != null ? apiKey.trim() : "";
-        cachedGeminiApiKey = safeKey;
-        editor.putString(KEY_GEMINI_API_KEY, safeKey);
+        if (apiKey != null) {
+            String safeKey = apiKey.trim();
+            cachedGeminiApiKey = safeKey;
+            editor.putString(KEY_GEMINI_API_KEY, safeKey);
+        }
         editor.commit();
         cacheLoaded = true;
 
@@ -487,6 +489,7 @@ public final class CustomSettingsHelper {
         // Section 1: KeyShortcut Settings [shown only when KeyShortcutPatch is installed]
         // =====================================================================
         final EditText[] snippetInputs = showKeyShortcutSection ? new EditText[10] : null;
+        final EditText apiKeyInput;
         if (showKeyShortcutSection) {
             content.addView(createExternalSectionSubtitle(
                     activity, "KeyShortcut Settings", sectionSubtitleColor, hasPreviousSection));
@@ -538,7 +541,69 @@ public final class CustomSettingsHelper {
                 snippetInputs[i] = input;
                 snippetsCard.addView(row);
             }
+
+            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+
+            // --- Item 1.2: Gemini API Key (used by AI-powered KeyShortcut actions) ---
+            snippetsCard.addView(createItemTitle(activity, "Gemini API Key", primaryText));
+            snippetsCard.addView(createHelperText(
+                    activity,
+                    "Used by AI-powered KeyShortcut actions. Stored privately on this device only.",
+                    helperText));
+
+            LinearLayout apiRow = new LinearLayout(activity);
+            apiRow.setOrientation(LinearLayout.HORIZONTAL);
+            apiRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams apiRowParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            apiRowParams.topMargin = dp(activity, 12);
+            apiRow.setLayoutParams(apiRowParams);
+
+            final int maskedInputType =
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+            final int visibleInputType =
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+
+            apiKeyInput = createStyledInput(
+                    activity,
+                    getGeminiApiKey(),
+                    "AIza...",
+                    maskedInputType,
+                    primaryText,
+                    hintText,
+                    inputBg);
+            apiKeyInput.setSingleLine(true);
+            apiKeyInput.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            apiRow.addView(apiKeyInput);
+
+            final Button toggleButton = createPillButton(
+                    activity, "Show", tonalButtonBg, tonalButtonText, rippleColor);
+            LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            toggleParams.leftMargin = dp(activity, 10);
+            toggleButton.setLayoutParams(toggleParams);
+            final boolean[] isKeyVisible = new boolean[]{false};
+            toggleButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    isKeyVisible[0] = !isKeyVisible[0];
+                    int sel = apiKeyInput.getSelectionEnd();
+                    apiKeyInput.setInputType(isKeyVisible[0] ? visibleInputType : maskedInputType);
+                    if (sel >= 0) {
+                        apiKeyInput.setSelection(Math.min(sel, apiKeyInput.getText().length()));
+                    }
+                    toggleButton.setText(isKeyVisible[0] ? "Hide" : "Show");
+                }
+            });
+            apiRow.addView(toggleButton);
+            snippetsCard.addView(apiRow);
+
             content.addView(snippetsCard);
+        } else {
+            apiKeyInput = null;
         }
 
         // =====================================================================
@@ -702,7 +767,7 @@ public final class CustomSettingsHelper {
         }
 
         // =====================================================================
-        // Section 3: Advanced Settings (Undo/Redo Switch + Gemini API Key)
+        // Section 3: Advanced Settings (Undo/Redo Switch)
         // =====================================================================
         content.addView(createExternalSectionSubtitle(
                 activity, "Advanced Settings", sectionSubtitleColor, hasPreviousSection));
@@ -742,65 +807,6 @@ public final class CustomSettingsHelper {
         });
         advancedCard.addView(undoRow);
 
-        // Subtle divider between Undo/Redo switch and Gemini API Key inside the same card.
-        advancedCard.addView(createInnerDivider(activity, dividerColor));
-
-        // --- Item 3.2: Gemini API Key ---
-        advancedCard.addView(createItemTitle(activity, "Gemini API Key", primaryText));
-        advancedCard.addView(createHelperText(
-                activity,
-                "Stored privately on this device only.",
-                helperText));
-
-        LinearLayout apiRow = new LinearLayout(activity);
-        apiRow.setOrientation(LinearLayout.HORIZONTAL);
-        apiRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams apiRowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        apiRowParams.topMargin = dp(activity, 12);
-        apiRow.setLayoutParams(apiRowParams);
-
-        final int maskedInputType =
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
-        final int visibleInputType =
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
-
-        final EditText apiKeyInput = createStyledInput(
-                activity,
-                getGeminiApiKey(),
-                "AIza...",
-                maskedInputType,
-                primaryText,
-                hintText,
-                inputBg);
-        apiKeyInput.setSingleLine(true);
-        apiKeyInput.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        apiRow.addView(apiKeyInput);
-
-        final Button toggleButton = createPillButton(
-                activity, "Show", tonalButtonBg, tonalButtonText, rippleColor);
-        LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        toggleParams.leftMargin = dp(activity, 10);
-        toggleButton.setLayoutParams(toggleParams);
-        final boolean[] isKeyVisible = new boolean[]{false};
-        toggleButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                isKeyVisible[0] = !isKeyVisible[0];
-                int sel = apiKeyInput.getSelectionEnd();
-                apiKeyInput.setInputType(isKeyVisible[0] ? visibleInputType : maskedInputType);
-                if (sel >= 0) {
-                    apiKeyInput.setSelection(Math.min(sel, apiKeyInput.getText().length()));
-                }
-                toggleButton.setText(isKeyVisible[0] ? "Hide" : "Show");
-            }
-        });
-        apiRow.addView(toggleButton);
-        advancedCard.addView(apiRow);
         content.addView(advancedCard);
 
         // Wire top-right Reload button to synchronously save all settings before restarting Gboard.
@@ -825,7 +831,7 @@ public final class CustomSettingsHelper {
                         favemojiInput != null ? favemojiInput.getText().toString() : "",
                         collapseEmojiKitchenSwitch != null && collapseEmojiKitchenSwitch.isChecked(),
                         undoSwitch.isChecked(),
-                        apiKeyInput.getText().toString());
+                        apiKeyInput != null ? apiKeyInput.getText().toString() : null);
                 if (syncError != null) {
                     Toast.makeText(activity, syncError, Toast.LENGTH_LONG).show();
                 } else {
@@ -1301,7 +1307,8 @@ public final class CustomSettingsHelper {
                             ? collapseEmojiKitchenSwitch.isChecked()
                             : isCollapseEmojiKitchenEnabled());
             root.put("hideUndoSuggestions", undoSwitch.isChecked());
-            root.put("geminiApiKey", apiKeyInput.getText().toString().trim());
+            root.put("geminiApiKey",
+                    apiKeyInput != null ? apiKeyInput.getText().toString().trim() : getGeminiApiKey());
 
             pendingExportJson = root.toString(2);
             String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
