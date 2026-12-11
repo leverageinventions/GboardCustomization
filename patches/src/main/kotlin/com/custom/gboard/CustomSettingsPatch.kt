@@ -2,10 +2,11 @@ package com.custom.gboard
 
 import app.morphe.patcher.Fingerprint
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
-import app.morphe.patcher.patch.BytecodePatchContext
 import app.morphe.patcher.patch.Compatibility
-import app.morphe.patcher.patch.bytecodePatch
-import app.morphe.patcher.patch.resourcePatch
+import app.morphe.patcher.patch.classDefForEach
+import app.morphe.patcher.patch.document
+import app.morphe.patcher.patch.mutableClassDefBy
+import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import com.android.tools.smali.dexlib2.AccessFlags
@@ -53,82 +54,82 @@ private val customSettingsStartInputViewFingerprint = Fingerprint(
     parameters = listOf("Landroid/view/inputmethod/EditorInfo;", "Z"),
 )
 
-private val customSettingsRootEntryResourcePatch = resourcePatch {
-    finalize {
-        // 1. Register CustomSettingsActivity in AndroidManifest.xml so Tweaks works standalone.
-        document("AndroidManifest.xml").use { manifestDoc ->
-            val manifest = manifestDoc.documentElement ?: return@use
-            val application = directChildElements(manifest)
-                .firstOrNull { it.tagName == "application" }
-                ?: return@use
+private fun registerTweaksSettingsResources() {
+    // 1. Register CustomSettingsActivity in AndroidManifest.xml and read the active package name.
+    var resolvedPackageName = GBOARD_PACKAGE
+    document("AndroidManifest.xml").use { manifestDoc ->
+        val manifest = manifestDoc.documentElement ?: return@use
+        resolvedPackageName = manifest.getAttribute("package").ifBlank { GBOARD_PACKAGE }
+        val application = directChildElements(manifest)
+            .firstOrNull { it.tagName == "application" }
+            ?: return@use
 
-            val existingActivity = directChildElements(application).firstOrNull { element ->
-                element.tagName == "activity" && (
-                    element.getAttributeNS(ANDROID_NS, "name") == CUSTOM_SETTINGS_ACTIVITY_FQCN ||
-                        element.getAttribute("android:name") == CUSTOM_SETTINGS_ACTIVITY_FQCN
-                    )
-            }
-            val activityElement = existingActivity ?: manifestDoc.createElement("activity").also {
-                application.appendChild(it)
-            }
-            activityElement.setAttributeNS(ANDROID_NS, "android:name", CUSTOM_SETTINGS_ACTIVITY_FQCN)
-            activityElement.setAttributeNS(ANDROID_NS, "android:exported", "false")
+        val existingActivity = directChildElements(application).firstOrNull { element ->
+            element.tagName == "activity" && (
+                element.getAttributeNS(ANDROID_NS, "name") == CUSTOM_SETTINGS_ACTIVITY_FQCN ||
+                    element.getAttribute("android:name") == CUSTOM_SETTINGS_ACTIVITY_FQCN
+                )
         }
+        val activityElement = existingActivity ?: manifestDoc.createElement("activity").also {
+            application.appendChild(it)
+        }
+        activityElement.setAttributeNS(ANDROID_NS, "android:name", CUSTOM_SETTINGS_ACTIVITY_FQCN)
+        activityElement.setAttributeNS(ANDROID_NS, "android:exported", "false")
+    }
 
-        // 2. Add the Tweaks entry to Gboard's root settings XML files.
-        for (xmlPath in GBOARD_SETTINGS_XML_PATHS) {
-            runCatching {
-                document(xmlPath).use { doc ->
-                    val root = doc.documentElement ?: return@use
-                    val allElements = collectElements(root)
+    // 2. Add the Tweaks entry to Gboard's root settings XML files.
+    for (xmlPath in GBOARD_SETTINGS_XML_PATHS) {
+        runCatching {
+            document(xmlPath).use { doc ->
+                val root = doc.documentElement ?: return@use
+                val allElements = collectElements(root)
 
-                    if (allElements.any { it.getAttribute("android:key") == CUSTOM_ENTRY_KEY }) {
-                        return@use
+                if (allElements.any { it.getAttribute("android:key") == CUSTOM_ENTRY_KEY }) {
+                    return@use
+                }
+
+                val directChildren = directChildElements(root)
+                val targetCategory = directChildren.lastOrNull { it.tagName == PREFERENCE_CATEGORY_TAG }
+                val footerPreference = directChildren.firstOrNull { it.tagName == FOOTER_PREFERENCE_TAG }
+                val patchesEntry = allElements.firstOrNull {
+                    it.getAttribute("android:key") == PATCHES_ENTRY_KEY
+                }
+                val rateUsPreference = allElements.firstOrNull {
+                    it.getAttribute("android:key") == RATE_US_PREFERENCE_TAG ||
+                        it.tagName == RATE_US_PREFERENCE_TAG
+                }
+
+                // Always create a clean HeaderPreference (never clone RateUsPreference).
+                val customEntry = doc.createElement(HEADER_PREFERENCE_TAG)
+                customEntry.setAttribute("android:key", CUSTOM_ENTRY_KEY)
+                customEntry.setAttribute("android:title", CUSTOM_ENTRY_TITLE)
+                customEntry.setAttribute("android:persistent", "false")
+                customEntry.setAttribute("android:selectable", "true")
+
+                val entryIcon = resolvePreferencesIcon(allElements, patchesEntry, rateUsPreference)
+                if (entryIcon != null) {
+                    customEntry.setAttribute("android:icon", entryIcon)
+                }
+
+                val intentElement = doc.createElement("intent")
+                intentElement.setAttribute("android:action", CUSTOM_OPEN_ACTION)
+                intentElement.setAttribute("android:targetPackage", resolvedPackageName)
+                intentElement.setAttribute("android:targetClass", CUSTOM_SETTINGS_ACTIVITY_FQCN)
+                customEntry.appendChild(intentElement)
+
+                // Place right above Patches (or at the end of the settings list before Patches runs).
+                when {
+                    patchesEntry != null && patchesEntry.parentNode != null -> {
+                        patchesEntry.parentNode.insertBefore(customEntry, patchesEntry)
                     }
-
-                    val directChildren = directChildElements(root)
-                    val targetCategory = directChildren.lastOrNull { it.tagName == PREFERENCE_CATEGORY_TAG }
-                    val footerPreference = directChildren.firstOrNull { it.tagName == FOOTER_PREFERENCE_TAG }
-                    val patchesEntry = allElements.firstOrNull {
-                        it.getAttribute("android:key") == PATCHES_ENTRY_KEY
+                    targetCategory != null -> {
+                        targetCategory.appendChild(customEntry)
                     }
-                    val rateUsPreference = allElements.firstOrNull {
-                        it.getAttribute("android:key") == RATE_US_PREFERENCE_TAG ||
-                            it.tagName == RATE_US_PREFERENCE_TAG
+                    footerPreference != null -> {
+                        root.insertBefore(customEntry, footerPreference)
                     }
-
-                    // Always create a clean HeaderPreference (never clone RateUsPreference).
-                    val customEntry = doc.createElement(HEADER_PREFERENCE_TAG)
-                    customEntry.setAttribute("android:key", CUSTOM_ENTRY_KEY)
-                    customEntry.setAttribute("android:title", CUSTOM_ENTRY_TITLE)
-                    customEntry.setAttribute("android:persistent", "false")
-                    customEntry.setAttribute("android:selectable", "true")
-
-                    val entryIcon = resolvePreferencesIcon(allElements, patchesEntry, rateUsPreference)
-                    if (entryIcon != null) {
-                        customEntry.setAttribute("android:icon", entryIcon)
-                    }
-
-                    val intentElement = doc.createElement("intent")
-                    intentElement.setAttribute("android:action", CUSTOM_OPEN_ACTION)
-                    intentElement.setAttribute("android:targetPackage", GBOARD_PACKAGE)
-                    intentElement.setAttribute("android:targetClass", CUSTOM_SETTINGS_ACTIVITY_FQCN)
-                    customEntry.appendChild(intentElement)
-
-                    // Place right above Patches (or at the end of the settings list before Patches runs).
-                    when {
-                        patchesEntry != null && patchesEntry.parentNode != null -> {
-                            patchesEntry.parentNode.insertBefore(customEntry, patchesEntry)
-                        }
-                        targetCategory != null -> {
-                            targetCategory.appendChild(customEntry)
-                        }
-                        footerPreference != null -> {
-                            root.insertBefore(customEntry, footerPreference)
-                        }
-                        else -> {
-                            root.appendChild(customEntry)
-                        }
+                    else -> {
+                        root.appendChild(customEntry)
                     }
                 }
             }
@@ -242,7 +243,7 @@ private val FRAMEWORK_TYPE_PREFIXES = listOf(
  * Returns the number of hooked delegate methods. When non-zero, Gboard's obfuscated Flag class
  * is left untouched to preserve full compatibility with GboardFlagFamilyComposer's preflight.
  */
-private fun BytecodePatchContext.hookJasonFlagRuntimeDelegates(): Int {
+private fun hookJasonFlagRuntimeDelegates(): Int {
     val targetClassTypes = mutableListOf<String>()
     classDefForEach { cls ->
         if (cls.type.startsWith(JASON_EXTENSION_PACKAGE_PREFIX)) {
@@ -294,7 +295,7 @@ private fun BytecodePatchContext.hookJasonFlagRuntimeDelegates(): Int {
  * Dynamically locates Gboard's concrete Flag implementation by tracing factory calls from
  * known un-obfuscated flag name literals and wraps its value getter without clobbering p0.
  */
-private fun BytecodePatchContext.hookDynamicFlagGetterFallback() {
+private fun hookDynamicFlagGetterFallback() {
     val candidateFlagTypes = linkedSetOf<String>()
 
     // 1. Trace return types of flag factory methods invoked right after known flag name literals.
@@ -496,11 +497,10 @@ private fun resolveFlagNameField(mutableClass: MutableClass): String? {
  * Internal shared dependency patch automatically pulled in by feature patches that expose
  * settings inside Gboard's Tweaks screen (Favemoji, KeyShortcut).
  */
-internal val customSettingsPatch = bytecodePatch(
+internal val customSettingsPatch = patch(
     description = "Adds a standalone native Tweaks settings page in Gboard Settings for custom patches.",
 ) {
     compatibleWith(Compatibility(name = "Gboard", packageName = GBOARD_PACKAGE))
-    dependsOn(customSettingsRootEntryResourcePatch)
     extendWith("extensions/gboard-custom-actions.mpe")
 
     execute {
@@ -516,7 +516,10 @@ internal val customSettingsPatch = bytecodePatch(
     }
 
     finalize {
-        // Attach custom flag overrides via Jason's runtime chain, falling back to dynamic Flag discovery.
+        // 1. Register CustomSettingsActivity and inject the Tweaks entry in Gboard Settings.
+        registerTweaksSettingsResources()
+
+        // 2. Attach custom flag overrides via Jason's runtime chain, falling back to dynamic Flag discovery.
         runCatching {
             val jasonHookedCount = hookJasonFlagRuntimeDelegates()
             if (jasonHookedCount == 0) {
