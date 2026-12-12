@@ -926,7 +926,13 @@ public final class CustomSettingsHelper {
                     lastLogBody,
                     primaryText,
                     helperText,
-                    rippleColor);
+                    rippleColor,
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            lastLogView.setText(GeminiHelper.getLastLog(activity));
+                        }
+                    });
 
             snippetsCard.addView(createInnerDivider(activity, dividerColor));
 
@@ -1941,6 +1947,21 @@ public final class CustomSettingsHelper {
             int primaryText,
             int helperText,
             int rippleColor) {
+        addCollapsibleSubsection(
+                context, parentCard, title, subtitle, bodyView,
+                primaryText, helperText, rippleColor, null);
+    }
+
+    private static void addCollapsibleSubsection(
+            Context context,
+            LinearLayout parentCard,
+            String title,
+            String subtitle,
+            final View bodyView,
+            int primaryText,
+            int helperText,
+            int rippleColor,
+            final Runnable onExpand) {
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1967,6 +1988,9 @@ public final class CustomSettingsHelper {
             @Override
             public void onClick(View v) {
                 boolean expanding = bodyView.getVisibility() != View.VISIBLE;
+                if (expanding && onExpand != null) {
+                    onExpand.run();
+                }
                 bodyView.setVisibility(expanding ? View.VISIBLE : View.GONE);
                 try {
                     ObjectAnimator anim = ObjectAnimator.ofFloat(
