@@ -69,11 +69,13 @@ public final class GeminiHelper {
     private static final long COOLDOWN_429_MS = 65_000L;
     private static final long COOLDOWN_503_MS = 300_000L;
     private static final long REPEAT_429_WINDOW_MS = 300_000L;
-    private static final long FALLBACK_CUTOFF_MS = 5_500L;
+    private static final long FALLBACK_CUTOFF_MS = 10_000L;
+    private static final long TOTAL_BUDGET_MS = 14_000L;
     private static final long FALLBACK_MIDNIGHT_OFFSET_MS = 43_200_000L;
 
-    private static final int CONNECT_TIMEOUT_MS = 6_000;
-    private static final int READ_TIMEOUT_MS = 20_000;
+    private static final int CONNECT_TIMEOUT_MS = 4_000;
+    private static final int READ_TIMEOUT_MS = 9_000;
+    private static final int MIN_FALLBACK_READ_TIMEOUT_MS = 3_000;
     private static final int MAX_OUTPUT_TOKENS = 4096;
     private static final int MAX_CLIPBOARD_CHARS = 4000;
     private static final int MAX_ERROR_LOG_CHARS = 4000;
@@ -171,6 +173,7 @@ public final class GeminiHelper {
             public void run() {
                 try {
                     final GeminiResult result = callGemini(
+                            "Action 1",
                             uiContextRef,
                             app,
                             apiKey,
@@ -241,6 +244,7 @@ public final class GeminiHelper {
             public void run() {
                 try {
                     final GeminiResult result = callGemini(
+                            "Action 2",
                             uiContextRef,
                             app,
                             apiKey,
@@ -298,7 +302,28 @@ public final class GeminiHelper {
      * SHARED GEMINI API ENGINE (FALLBACK CHAIN + COOLDOWNS)
      *************************************************************************/
 
+    /**
+     * Returns the latest Gemini status/error log stored on this device.
+     */
+    public static String getLastLog(Context context) {
+        if (context == null) {
+            return "";
+        }
+        return getStateString(getStatePrefs(getAppContext(context)), KEY_LAST_ERROR);
+    }
+
+    /**
+     * Clears the stored Gemini status/error log.
+     */
+    public static void clearLastLog(Context context) {
+        if (context == null) {
+            return;
+        }
+        removeStateKey(getStatePrefs(getAppContext(context)), KEY_LAST_ERROR);
+    }
+
     private static GeminiResult callGemini(
+            String actionLabel,
             WeakReference<Context> uiContextRef,
             Context app,
             String apiKey,
@@ -359,17 +384,19 @@ public final class GeminiHelper {
                     setStateString(statePrefs, KEY_PENDING, model + "|" + System.currentTimeMillis());
                 }
 
+                int readTimeoutMs = computeReadTimeoutMs(startTime);
                 HttpResponse response = executeGenerateContent(
                         model, apiKey, userContent, systemInstruction,
-                        temperature, maxOutputTokens, spec.useThinkingLow);
+                        temperature, maxOutputTokens, spec.useThinkingLow, readTimeoutMs);
 
                 if (response.status == 400
                         && spec.useThinkingLow
                         && (response.body == null || !response.body.contains("API key"))
                         && System.currentTimeMillis() - startTime < FALLBACK_CUTOFF_MS) {
+                    int retryTimeoutMs = computeReadTimeoutMs(startTime);
                     response = executeGenerateContent(
                             model, apiKey, userContent, systemInstruction,
-                            temperature, maxOutputTokens, false);
+                            temperature, maxOutputTokens, false, retryTimeoutMs);
                 }
 
                 if (spec.trackCooldown) {
@@ -414,11 +441,11 @@ public final class GeminiHelper {
                                         ? usedModel
                                         : usedModel + " (" + joinList(notes, ", ") + ")";
                                 showToast(resolveToastContext(uiContextRef, app), toastMsg);
-                                if (!notes.isEmpty() || !errorDetails.isEmpty()) {
-                                    logError(app, errorDetails.isEmpty()
-                                            ? toastMsg
-                                            : toastMsg + "\n" + joinList(errorDetails, "\n"));
-                                }
+                                String durationSec = formatDurationSec(System.currentTimeMillis() - startTime);
+                                String header = "[" + actionLabel + " | " + durationSec + "] " + toastMsg;
+                                logError(app, errorDetails.isEmpty()
+                                        ? header
+                                        : header + "\n" + joinList(errorDetails, "\n"));
                                 return GeminiResult.success(outputText);
                             }
                         }
@@ -462,10 +489,25 @@ public final class GeminiHelper {
                 : "Error (" + joinList(notes, ", ") + "): ";
         String failMsg = failSummary + (lastError.isEmpty() ? "No response" : lastError);
         showToast(resolveToastContext(uiContextRef, app), truncate(failMsg, MAX_TOAST_CHARS));
+        String durationSec = formatDurationSec(System.currentTimeMillis() - startTime);
+        String failHeader = "[" + actionLabel + " | " + durationSec + "] ";
         logError(app, errorDetails.isEmpty()
-                ? failMsg
-                : failSummary + "\n" + joinList(errorDetails, "\n"));
+                ? failHeader + failMsg
+                : failHeader + failSummary + "\n" + joinList(errorDetails, "\n"));
         return GeminiResult.failure();
+    }
+
+    private static int computeReadTimeoutMs(long startTime) {
+        long remaining = TOTAL_BUDGET_MS - (System.currentTimeMillis() - startTime);
+        if (remaining >= READ_TIMEOUT_MS) {
+            return READ_TIMEOUT_MS;
+        }
+        return (int) Math.max(MIN_FALLBACK_READ_TIMEOUT_MS, remaining);
+    }
+
+    private static String formatDurationSec(long elapsedMs) {
+        long clamped = Math.max(0L, elapsedMs);
+        return String.format(Locale.US, "%.1fs", clamped / 1000.0);
     }
 
     private static HttpResponse executeGenerateContent(
@@ -475,7 +517,8 @@ public final class GeminiHelper {
             String systemInstruction,
             double temperature,
             int maxOutputTokens,
-            boolean useThinkingLow) throws Exception {
+            boolean useThinkingLow,
+            int readTimeoutMs) throws Exception {
         JSONObject payload = new JSONObject();
 
         JSONArray contents = new JSONArray();
@@ -517,7 +560,7 @@ public final class GeminiHelper {
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             conn.setRequestProperty("x-goog-api-key", apiKey);
