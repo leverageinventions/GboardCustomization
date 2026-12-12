@@ -265,16 +265,7 @@ public final class KeyShortcutRuntime {
                 return;
             }
             Object metadata = handles.extractSoftKeyMetadata(softKeyView);
-            if (metadata == null) {
-                return;
-            }
-            String pressText = handles.extractPressText(metadata);
-            ShortcutSpec spec = resolveShortcut(pressText);
-            if (spec == null) {
-                return;
-            }
-            int[] longPressCodes = handles.extractLongPressCodes(metadata);
-            if (containsCode(longPressCodes, spec.actionCode)) {
+            if (metadata != null && Boolean.TRUE.equals(PATCHED_MARKERS.get(metadata))) {
                 handles.scheduleLongPress(pointerTracker);
             }
         } catch (Throwable throwable) {
@@ -391,7 +382,6 @@ public final class KeyShortcutRuntime {
         private final Field actionTypeField;
         private final Field eventActionTypeField;
         private final Field eventEntriesField;
-        private final Field eventMetadataField;
         private final Method scheduleLongPressMethod;
         private final Field longPressFutureField;
         private final Class<?> actionEntryClass;
@@ -453,7 +443,6 @@ public final class KeyShortcutRuntime {
 
             eventActionTypeField = field(eventClass, cfg, "eventActionTypeField");
             eventEntriesField = field(eventClass, cfg, "eventEntriesField");
-            eventMetadataField = field(eventClass, cfg, "eventMetadataField");
 
             scheduleLongPressMethod = method(pointerTrackerClass, cfg, "scheduleLongPressMethod");
             longPressFutureField = field(pointerTrackerClass, cfg, "longPressFutureField");
@@ -594,11 +583,6 @@ public final class KeyShortcutRuntime {
         String extractEventActionTypeName(Object event) throws IllegalAccessException {
             Object actionType = event == null ? null : eventActionTypeField.get(event);
             return actionType instanceof Enum<?> ? ((Enum<?>) actionType).name() : null;
-        }
-
-        @SuppressWarnings("unused")
-        Object extractEventMetadata(Object event) throws IllegalAccessException {
-            return event == null ? null : eventMetadataField.get(event);
         }
 
         int extractSelectedEventCode(Object event) throws IllegalAccessException {
