@@ -65,7 +65,6 @@ private data class ResolvedBindings(
     val eventDesc: String,
     val eventActionTypeFieldName: String,
     val eventEntriesFieldName: String,
-    val eventMetadataFieldName: String,
     val inputMethodServiceDesc: String,
     val inputEventMethodName: String,
     val pointerTrackerDesc: String,
@@ -97,7 +96,6 @@ private data class ResolvedBindings(
         "buildActionMethod" to buildActionMethodName,
         "eventActionTypeField" to eventActionTypeFieldName,
         "eventEntriesField" to eventEntriesFieldName,
-        "eventMetadataField" to eventMetadataFieldName,
         "scheduleLongPressMethod" to scheduleLongPressMethodName,
         "longPressFutureField" to longPressFutureFieldName,
     ).joinToString("|") { (key, value) -> "$key=$value" }
@@ -509,8 +507,6 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         ?: error("KeyShortcut: could not uniquely resolve Event actionType field")
     val eventEntriesField = eventClass.instanceFields().singleOrNull { it.type == actionEntryArrayDesc }
         ?: error("KeyShortcut: could not uniquely resolve Event entries field")
-    val eventMetadataField = eventClass.instanceFields().singleOrNull { it.type == SOFT_KEY_DEF_DESC }
-        ?: error("KeyShortcut: could not uniquely resolve Event metadata field")
 
     val imsMatches = allClasses.values.mapNotNull { cls ->
         if (!extendsClass(cls, IMS_BASE_DESC, allClasses)) return@mapNotNull null
@@ -643,7 +639,6 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         eventDesc = eventClass.type,
         eventActionTypeFieldName = eventActionTypeField.name,
         eventEntriesFieldName = eventEntriesField.name,
-        eventMetadataFieldName = eventMetadataField.name,
         inputMethodServiceDesc = imsClass.type,
         inputEventMethodName = inputEventMethod.name,
         pointerTrackerDesc = pointerTrackerClass.type,
