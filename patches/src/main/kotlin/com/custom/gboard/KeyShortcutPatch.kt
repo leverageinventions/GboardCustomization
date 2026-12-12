@@ -1,6 +1,7 @@
 package com.custom.gboard
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.Compatibility
 import app.morphe.patcher.patch.classDefForEach
@@ -8,11 +9,14 @@ import app.morphe.patcher.patch.mutableClassDefBy
 import app.morphe.patcher.patch.patch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
+import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.Instruction
+import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -71,6 +75,7 @@ private data class ResolvedBindings(
     val pointerTrackerDesc: String,
     val pointerOwnerMethodName: String,
     val scheduleLongPressMethodName: String,
+    val longPressFutureFieldName: String,
 ) {
     fun toConfigString(): String = listOf(
         "actionTypeClass" to actionTypeDesc.toJavaClassName(),
@@ -102,6 +107,7 @@ private data class ResolvedBindings(
         "eventEntriesField" to eventEntriesFieldName,
         "eventMetadataField" to eventMetadataFieldName,
         "scheduleLongPressMethod" to scheduleLongPressMethodName,
+        "longPressFutureField" to longPressFutureFieldName,
     ).joinToString("|") { (key, value) -> "$key=$value" }
 }
 
@@ -124,7 +130,9 @@ private fun Method.isStatic(): Boolean = AccessFlags.STATIC.isSet(accessFlags)
 private fun Method.isPublic(): Boolean = AccessFlags.PUBLIC.isSet(accessFlags)
 private fun Method.isFinal(): Boolean = AccessFlags.FINAL.isSet(accessFlags)
 private fun Method.isConstructor(): Boolean = name == "<init>" || name == "<clinit>"
-private fun Method.isSyntheticOrBridge(): Boolean = AccessFlags.SYNTHETIC.isSet(accessFlags) || AccessFlags.BRIDGE.isSet(accessFlags)
+private fun Method.isSyntheticOrBridge(): Boolean =
+    AccessFlags.SYNTHETIC.isSet(accessFlags) || AccessFlags.BRIDGE.isSet(accessFlags)
+
 private fun Method.paramTypeStrings(): List<String> = parameterTypes.map { it.toString() }
 private fun Method.instructionList(): List<Instruction> =
     implementation?.instructions?.toList().orEmpty()
@@ -184,8 +192,60 @@ private fun isFutureType(
 }
 
 /**
+ * Returns true when [this] instance method `(Event) -> boolean` begins with a null-guard on
+ * parameter `p1` that returns `false` (`0`), matching Gboard's `InputMethodService` event
+ * dispatcher across releases (e.g. `phr.aw(ohe)Z` in 18.5.4 and `pki.ay(ojj)Z` in 18.8.3).
+ */
+private fun Method.hasNullParamReturnFalseEntry(): Boolean {
+    val impl = implementation ?: return false
+    val instructions = impl.instructions.toList()
+    if (instructions.size < 4) return false
+
+    val eventReg = impl.registerCount - 1
+    val trackedEventRegs = mutableSetOf(eventReg)
+    val zeroRegs = mutableSetOf<Int>()
+    var sawNullCheck = false
+
+    for (instruction in instructions.take(6)) {
+        when (instruction.opcode) {
+            Opcode.MOVE_OBJECT, Opcode.MOVE_OBJECT_FROM16, Opcode.MOVE_OBJECT_16 -> {
+                val two = instruction as? TwoRegisterInstruction ?: continue
+                if (two.registerB in trackedEventRegs) {
+                    trackedEventRegs.add(two.registerA)
+                } else {
+                    trackedEventRegs.remove(two.registerA)
+                }
+            }
+            Opcode.CONST_4, Opcode.CONST_16, Opcode.CONST -> {
+                val one = instruction as? OneRegisterInstruction ?: continue
+                val lit = instruction as? NarrowLiteralInstruction ?: continue
+                if (lit.narrowLiteral == 0) {
+                    zeroRegs.add(one.registerA)
+                } else {
+                    zeroRegs.remove(one.registerA)
+                }
+            }
+            Opcode.IF_NEZ, Opcode.IF_EQZ -> {
+                val one = instruction as? OneRegisterInstruction ?: continue
+                if (one.registerA in trackedEventRegs) {
+                    sawNullCheck = true
+                }
+            }
+            Opcode.RETURN -> {
+                val one = instruction as? OneRegisterInstruction ?: continue
+                if (sawNullCheck && one.registerA in zeroRegs) {
+                    return true
+                }
+            }
+            else -> Unit
+        }
+    }
+    return false
+}
+
+/**
  * Traces which instance field on [Method.definingClass] receives parameter [paramSlotIndex]
- * (0-based excluding `this`, assuming single-word parameters up to that slot).
+ * (0-based excluding `this`).
  */
 private fun Method.traceParameterToInstanceField(paramSlotIndex: Int): String? {
     val impl = implementation ?: return null
@@ -512,18 +572,38 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         if (!extendsClass(cls, IMS_BASE_DESC, allClasses)) return@mapNotNull null
         val candidates = cls.methods.filter { method ->
             !method.isStatic() &&
+                !method.isSyntheticOrBridge() &&
                 method.isPublic() &&
                 method.isFinal() &&
                 method.paramTypeStrings() == listOf(eventClass.type) &&
                 method.returnType == "Z"
         }
-        val best = candidates.maxByOrNull { it.instructionList().size } ?: return@mapNotNull null
+        if (candidates.isEmpty()) return@mapNotNull null
+
+        val nullGuardCandidates = candidates.filter { it.hasNullParamReturnFalseEntry() }
+        val invokedByVoidEventHandler = cls.methods
+            .filter {
+                !it.isStatic() &&
+                    it.paramTypeStrings() == listOf(eventClass.type) &&
+                    it.returnType == "V"
+            }
+            .flatMap { it.invokedMethods() }
+            .filter { it.definingClass == cls.type && it.returnType == "Z" }
+            .map { it.name }
+            .toSet()
+
+        val best = nullGuardCandidates.singleOrNull()
+            ?: nullGuardCandidates.filter { it.name in invokedByVoidEventHandler }.singleOrNull()
+            ?: nullGuardCandidates.maxByOrNull { it.instructionList().size }
+            ?: candidates.filter { it.name in invokedByVoidEventHandler }.singleOrNull()
+            ?: candidates.maxByOrNull { it.instructionList().size }
+            ?: return@mapNotNull null
         cls to best
     }
     val (imsClass, inputEventMethod) = imsMatches.singleOrNull()
         ?: error("KeyShortcut: could not uniquely resolve InputMethodService event dispatcher (found: ${imsMatches.size})")
 
-    // 8. PointerTracker class, pointerOwner method, and scheduleLongPress method.
+    // 8. PointerTracker class, pointerOwner method, scheduleLongPress method, and future field.
     val pointerOwnerSignature = listOf(SOFT_KEY_VIEW_DESC, "F", "F", "J", "I")
     val pointerMatches = allClasses.values.mapNotNull { cls ->
         val method = cls.methods.firstOrNull { m ->
@@ -536,6 +616,11 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
     }
     val (pointerTrackerClass, pointerOwnerMethod) = pointerMatches.singleOrNull()
         ?: error("KeyShortcut: could not uniquely resolve PointerTracker owner method (found: ${pointerMatches.size})")
+
+    val directFromPointerOwner = pointerOwnerMethod.invokedMethods()
+        .filter { it.definingClass == pointerTrackerClass.type }
+        .map { it.name }
+        .toSet()
 
     val methodsByName = pointerTrackerClass.methods.groupBy { it.name }
     val reachableFromPointerOwner = mutableSetOf<String>()
@@ -567,20 +652,28 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
                     isFutureType(invoked.returnType, allClasses)
             }
     }
+    val directCandidates = scheduleCandidates.filter { it.name in directFromPointerOwner }
+    val reachableCandidates = scheduleCandidates.filter { it.name in reachableFromPointerOwner }
     val actionAwareCandidates = scheduleCandidates.filter { m ->
         m.referencedFields().any { it.type == actionTypeDesc || it.definingClass == actionTypeDesc } ||
             m.invokedMethods().any {
                 it.definingClass == SOFT_KEY_DEF_DESC && it.name == exactActionLookupMethod.name
             }
     }
-    val reachableCandidates = scheduleCandidates.filter { it.name in reachableFromPointerOwner }
     val scheduleLongPressMethod = scheduleCandidates.singleOrNull()
-        ?: actionAwareCandidates.singleOrNull()
+        ?: directCandidates.singleOrNull()
         ?: reachableCandidates.singleOrNull()
-        ?: actionAwareCandidates.minByOrNull { it.name }
+        ?: actionAwareCandidates.singleOrNull()
+        ?: directCandidates.minByOrNull { it.name }
         ?: reachableCandidates.minByOrNull { it.name }
         ?: scheduleCandidates.minByOrNull { it.name }
         ?: error("KeyShortcut: could not resolve PointerTracker scheduleLongPress method")
+
+    val longPressFutureFieldName = scheduleLongPressMethod.referencedFields(Opcode.IPUT_OBJECT)
+        .firstOrNull { ref ->
+            ref.definingClass == pointerTrackerClass.type && isFutureType(ref.type, allClasses)
+        }?.name
+        ?: error("KeyShortcut: could not resolve PointerTracker longPressFuture field")
 
     return ResolvedBindings(
         softKeyBindMethodName = softKeyBindMethod.name,
@@ -616,6 +709,7 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         pointerTrackerDesc = pointerTrackerClass.type,
         pointerOwnerMethodName = pointerOwnerMethod.name,
         scheduleLongPressMethodName = scheduleLongPressMethod.name,
+        longPressFutureFieldName = longPressFutureFieldName,
     )
 }
 
@@ -751,15 +845,21 @@ val keyShortcutPatch = patch(
                 method.returnType == "Z"
         } ?: error("KeyShortcut: missing InputMethodService event dispatcher")
 
+        inputEventMethod.addInstructions(0, "nop")
+        val continuation = inputEventMethod.implementation!!.instructions[0]
+        inputEventMethod.addInstructionsWithLabels(
+            0,
+            """
+            if-eqz v0, :key_shortcut_continue
+            return v0
+            """.trimIndent(),
+            ExternalLabel("key_shortcut_continue", continuation),
+        )
         inputEventMethod.addInstructions(
             0,
             """
             invoke-static/range { p0 .. p1 }, $RUNTIME_CLASS_DESC->maybeHandleInputEvent(${IMS_BASE_DESC}Ljava/lang/Object;)Z
             move-result v0
-            if-eqz v0, :key_shortcut_continue
-            return v0
-            :key_shortcut_continue
-            nop
             """.trimIndent(),
         )
 
