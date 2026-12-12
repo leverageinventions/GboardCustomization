@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-12T09:12:44",
-  "description": "## v1.0.86 (2026-12-12)\n\n- Update KeyShortcutPatch.kt",
-  "download_url": "https://github.com/leverageinventions/GboardTweaks/releases/download/v1.0.86/patches-1.0.86.mpp",
+  "created_at": "2026-12-12T09:19:36",
+  "description": "## v1.0.87 (2026-12-12)\n\n- Update KeyShortcutPatch.kt",
+  "download_url": "https://github.com/leverageinventions/GboardTweaks/releases/download/v1.0.87/patches-1.0.87.mpp",
   "signature_download_url": "",
-  "version": "1.0.86"
+  "version": "1.0.87"
 }
