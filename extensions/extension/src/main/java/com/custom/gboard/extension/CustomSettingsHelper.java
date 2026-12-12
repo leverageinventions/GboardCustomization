@@ -723,7 +723,31 @@ public final class CustomSettingsHelper {
 
             snippetsCard.addView(createInnerDivider(activity, dividerColor));
 
-            // --- Item 1.2: Gemini API Key [collapsible, collapsed by default] ---
+            // --- Item 1.2: Gemini Configuration [collapsible parent with nested collapsibles] ---
+            LinearLayout geminiConfigBody = new LinearLayout(activity);
+            geminiConfigBody.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams geminiConfigParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            geminiConfigParams.topMargin = dp(activity, 12);
+            geminiConfigBody.setLayoutParams(geminiConfigParams);
+
+            View hierarchyBar = new View(activity);
+            hierarchyBar.setBackgroundColor(dividerColor);
+            LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
+                    dp(activity, 2),
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+            barParams.rightMargin = dp(activity, 8);
+            hierarchyBar.setLayoutParams(barParams);
+            geminiConfigBody.addView(hierarchyBar);
+
+            LinearLayout geminiItemsCol = new LinearLayout(activity);
+            geminiItemsCol.setOrientation(LinearLayout.VERTICAL);
+            geminiItemsCol.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            geminiConfigBody.addView(geminiItemsCol);
+
+            // --- Sub-item 1.2.1: Gemini API Key [collapsible, collapsed by default] ---
             LinearLayout apiRow = new LinearLayout(activity);
             apiRow.setOrientation(LinearLayout.HORIZONTAL);
             apiRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -778,7 +802,7 @@ public final class CustomSettingsHelper {
             apiRow.addView(toggleButton);
             addCollapsibleSubsection(
                     activity,
-                    snippetsCard,
+                    geminiItemsCol,
                     "Gemini API Key",
                     "Used by AI-powered KeyShortcut actions. Stored privately on this device only.",
                     apiRow,
@@ -786,9 +810,9 @@ public final class CustomSettingsHelper {
                     helperText,
                     rippleColor);
 
-            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+            geminiItemsCol.addView(createInnerDivider(activity, dividerColor));
 
-            // --- Item 1.3: Gemini Action 1 [collapsible, min 5 lines, unbounded, no word wrap] ---
+            // --- Sub-item 1.2.2: Gemini Action 1 [collapsible, min 5 lines, unbounded, no word wrap] ---
             geminiAction1Input = createSystemPromptInput(
                     activity,
                     getGeminiAction1Prompt(),
@@ -797,7 +821,7 @@ public final class CustomSettingsHelper {
                     inputBg);
             addCollapsibleSubsection(
                     activity,
-                    snippetsCard,
+                    geminiItemsCol,
                     "Gemini Action 1",
                     "systemInstruction defining Gemini's role, tone, and output rules for Action 1 (userContent extracted from input field with optional custom instruction added below '---' or 3 blank lines).",
                     geminiAction1Input,
@@ -805,9 +829,9 @@ public final class CustomSettingsHelper {
                     helperText,
                     rippleColor);
 
-            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+            geminiItemsCol.addView(createInnerDivider(activity, dividerColor));
 
-            // --- Item 1.4: Gemini Action 2 [collapsible, min 5 lines, unbounded, no word wrap] ---
+            // --- Sub-item 1.2.3: Gemini Action 2 [collapsible, min 5 lines, unbounded, no word wrap] ---
             geminiAction2Input = createSystemPromptInput(
                     activity,
                     getGeminiAction2Prompt(),
@@ -816,7 +840,7 @@ public final class CustomSettingsHelper {
                     inputBg);
             addCollapsibleSubsection(
                     activity,
-                    snippetsCard,
+                    geminiItemsCol,
                     "Gemini Action 2",
                     "systemInstruction defining Gemini's role, tone, and output rules for Action 2 (userContent extracted from clipboard text with optional custom instruction added in input field).",
                     geminiAction2Input,
@@ -824,9 +848,9 @@ public final class CustomSettingsHelper {
                     helperText,
                     rippleColor);
 
-            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+            geminiItemsCol.addView(createInnerDivider(activity, dividerColor));
 
-            // --- Item 1.4b: Gemini Last Log [collapsible, read-only, Copy/Clear] ---
+            // --- Sub-item 1.2.4: Gemini Last Log [collapsible, read-only, Copy/Clear] ---
             LinearLayout lastLogBody = new LinearLayout(activity);
             lastLogBody.setOrientation(LinearLayout.VERTICAL);
             lastLogBody.setLayoutParams(new LinearLayout.LayoutParams(
@@ -920,7 +944,7 @@ public final class CustomSettingsHelper {
 
             addCollapsibleSubsection(
                     activity,
-                    snippetsCard,
+                    geminiItemsCol,
                     "Gemini Last Log",
                     "Latest Gemini API result, fallback notes, and error details.",
                     lastLogBody,
@@ -933,6 +957,16 @@ public final class CustomSettingsHelper {
                             lastLogView.setText(GeminiHelper.getLastLog(activity));
                         }
                     });
+
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Gemini Configuration",
+                    "API key, system instructions, and latest execution log.",
+                    geminiConfigBody,
+                    primaryText,
+                    helperText,
+                    rippleColor);
 
             snippetsCard.addView(createInnerDivider(activity, dividerColor));
 
