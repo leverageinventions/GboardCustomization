@@ -67,8 +67,8 @@ private const val SPECIAL_COPY = SPECIAL_ACTION_FLAG or 0x15
 private const val SPECIAL_CUT = SPECIAL_ACTION_FLAG or 0x16
 private const val SPECIAL_PASTE_PLAIN = SPECIAL_ACTION_FLAG or 0x17
 private const val SPECIAL_PASTE_FORMATTED = SPECIAL_ACTION_FLAG or 0x18
-private const val SPECIAL_FORWARD_DEL = SPECIAL_ACTION_FLAG or 0x19
-private const val SPECIAL_ESCAPE = SPECIAL_ACTION_FLAG or 0x1A
+private const val SPECIAL_GEMINI_ACTION_1 = SPECIAL_ACTION_FLAG or 0x19
+private const val SPECIAL_GEMINI_ACTION_2 = SPECIAL_ACTION_FLAG or 0x1A
 private const val SPECIAL_DIGIT_SNIPPET_BASE = SPECIAL_ACTION_FLAG or 0x100
 
 // Native Gboard drawable resource IDs.
@@ -186,20 +186,20 @@ private val EXTRA_SHORTCUTS = listOf(
     ExtraShortcut(
         letter = "d",
         actionCode = -0x27b4,
-        label = "⌦",
-        dispatchId = SPECIAL_FORWARD_DEL,
-    ),
-    ExtraShortcut(
-        letter = "g",
-        actionCode = -0x27bf,
         label = "✕",
         dispatchId = SPECIAL_CLEAR_ALL,
     ),
     ExtraShortcut(
+        letter = "g",
+        actionCode = -0x27bf,
+        label = "✦",
+        dispatchId = SPECIAL_GEMINI_ACTION_1,
+    ),
+    ExtraShortcut(
         letter = "q",
         actionCode = -0x27b6,
-        label = "Esc",
-        dispatchId = SPECIAL_ESCAPE,
+        label = "✦₂",
+        dispatchId = SPECIAL_GEMINI_ACTION_2,
     ),
     ExtraShortcut(
         letter = "u",
