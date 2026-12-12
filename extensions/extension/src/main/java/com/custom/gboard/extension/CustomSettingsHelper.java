@@ -25,6 +25,8 @@ import android.os.Looper;
 import android.os.UserManager;
 import android.preference.PreferenceManager;
 import android.text.InputType;
+import android.text.method.PasswordTransformationMethod;
+import android.text.method.SingleLineTransformationMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -612,8 +614,6 @@ public final class CustomSettingsHelper {
 
             final int maskedInputType =
                     InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
-            final int visibleInputType =
-                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
 
             apiKeyInput = createStyledInput(
                     activity,
@@ -624,6 +624,8 @@ public final class CustomSettingsHelper {
                     hintText,
                     inputBg);
             apiKeyInput.setSingleLine(true);
+            // Re-apply password masking because setSingleLine(true) resets TransformationMethod.
+            apiKeyInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
             apiKeyInput.setLayoutParams(new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             apiRow.addView(apiKeyInput);
@@ -640,10 +642,14 @@ public final class CustomSettingsHelper {
                 @Override
                 public void onClick(View v) {
                     isKeyVisible[0] = !isKeyVisible[0];
-                    int sel = apiKeyInput.getSelectionEnd();
-                    apiKeyInput.setInputType(isKeyVisible[0] ? visibleInputType : maskedInputType);
-                    if (sel >= 0) {
-                        apiKeyInput.setSelection(Math.min(sel, apiKeyInput.getText().length()));
+                    int selStart = apiKeyInput.getSelectionStart();
+                    int selEnd = apiKeyInput.getSelectionEnd();
+                    apiKeyInput.setTransformationMethod(isKeyVisible[0]
+                            ? SingleLineTransformationMethod.getInstance()
+                            : PasswordTransformationMethod.getInstance());
+                    if (selStart >= 0 && selEnd >= 0) {
+                        int len = apiKeyInput.getText().length();
+                        apiKeyInput.setSelection(Math.min(selStart, len), Math.min(selEnd, len));
                     }
                     toggleButton.setText(isKeyVisible[0] ? "Hide" : "Show");
                 }
@@ -672,7 +678,7 @@ public final class CustomSettingsHelper {
                     activity,
                     snippetsCard,
                     "Gemini Action 1",
-                    "System instructions sent to Gemini for Action 1.",
+                    "systemInstruction defining Gemini's role, tone, and output rules for Action 1 (userContent extracted from input field with optional custom instruction added below '---' or 3 blank lines).",
                     geminiAction1Input,
                     primaryText,
                     helperText,
@@ -691,7 +697,7 @@ public final class CustomSettingsHelper {
                     activity,
                     snippetsCard,
                     "Gemini Action 2",
-                    "System instructions sent to Gemini for Action 2.",
+                    "systemInstruction defining Gemini's role, tone, and output rules for Action 2 (userContent extracted from clipboard text with optional custom instruction added in input field).",
                     geminiAction2Input,
                     primaryText,
                     helperText,
