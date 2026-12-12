@@ -551,9 +551,22 @@ public final class CustomSettingsHelper {
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         pageTitleParams.leftMargin = dp(activity, 4);
         pageTitleParams.topMargin = dp(activity, 8);
-        pageTitleParams.bottomMargin = dp(activity, 16);
+        pageTitleParams.bottomMargin = dp(activity, 4);
         pageTitle.setLayoutParams(pageTitleParams);
         content.addView(pageTitle);
+
+        TextView pageSubtitle = new TextView(activity);
+        pageSubtitle.setText("Tap Reload (top-right) to apply any changes.");
+        pageSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        pageSubtitle.setTypeface(Typeface.DEFAULT);
+        pageSubtitle.setTextColor(primaryText);
+        LinearLayout.LayoutParams pageSubtitleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        pageSubtitleParams.leftMargin = dp(activity, 4);
+        pageSubtitleParams.bottomMargin = dp(activity, 16);
+        pageSubtitle.setLayoutParams(pageSubtitleParams);
+        content.addView(pageSubtitle);
 
         final boolean showKeyShortcutSection = isKeyShortcutInstalled();
         final boolean showFavemojiSection = isFavemojiInstalled();
@@ -598,8 +611,9 @@ public final class CustomSettingsHelper {
 
                 TextView actionLabel = new TextView(activity);
                 actionLabel.setText(entry[0]);
-                actionLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-                actionLabel.setTextColor(primaryText);
+                actionLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+                actionLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                actionLabel.setTextColor(sectionSubtitleColor);
                 LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                 labelParams.rightMargin = dp(activity, 12);
@@ -616,7 +630,6 @@ public final class CustomSettingsHelper {
                         inputBg);
                 letterInput.setSingleLine(true);
                 letterInput.setGravity(Gravity.CENTER);
-                letterInput.setTypeface(Typeface.DEFAULT_BOLD);
                 letterInput.setPadding(letterPadH, letterPadV, letterPadH, letterPadV);
                 letterInput.setFilters(singleCharFilter);
                 letterInput.setFocusable(false);
@@ -635,7 +648,7 @@ public final class CustomSettingsHelper {
                     activity,
                     snippetsCard,
                     "Letter Key Shortcuts (A-Z)",
-                    "Long-press A-Z on the alphabet keyboard to trigger each action. Preview of current key assignments (read-only for now).",
+                    "Long-press A-Z on the letter keyboard to trigger each action. List of key-action pairs below.",
                     letterShortcutsBody,
                     primaryText,
                     helperText,
@@ -693,7 +706,7 @@ public final class CustomSettingsHelper {
                     activity,
                     snippetsCard,
                     "Number Key Snippets (0-9)",
-                    "Long-press 0-9 on the ?123 keyboard to insert. Leave blank to keep stock. Tap Reload (top-right) to apply.",
+                    "Long-press 0-9 on the ?123 keyboard to insert snippet. Leave blank the corresponding fields below to keep stock.",
                     snippetsBody,
                     primaryText,
                     helperText,
