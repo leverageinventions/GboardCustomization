@@ -62,10 +62,6 @@ private data class ResolvedBindings(
     val actionBuilderPopupLayoutFieldName: String,
     val copyActionMethodName: String,
     val buildActionMethodName: String,
-    val metadataBuilderDesc: String,
-    val metadataBuilderCopyMethodName: String,
-    val metadataBuilderPutActionMethodName: String,
-    val metadataBuilderBuildMethodName: String,
     val eventDesc: String,
     val eventActionTypeFieldName: String,
     val eventEntriesFieldName: String,
@@ -82,7 +78,6 @@ private data class ResolvedBindings(
         "actionEntryClass" to actionEntryDesc.toJavaClassName(),
         "intentionClass" to intentionDesc.toJavaClassName(),
         "actionBuilderClass" to actionBuilderDesc.toJavaClassName(),
-        "metadataBuilderClass" to metadataBuilderDesc.toJavaClassName(),
         "eventClass" to eventDesc.toJavaClassName(),
         "pointerTrackerClass" to pointerTrackerDesc.toJavaClassName(),
         "softKeyMetadataField" to softKeyMetadataFieldName,
@@ -100,9 +95,6 @@ private data class ResolvedBindings(
         "actionBuilderPopupLayoutField" to actionBuilderPopupLayoutFieldName,
         "copyActionMethod" to copyActionMethodName,
         "buildActionMethod" to buildActionMethodName,
-        "metadataBuilderCopyMethod" to metadataBuilderCopyMethodName,
-        "metadataBuilderPutActionMethod" to metadataBuilderPutActionMethodName,
-        "metadataBuilderBuildMethod" to metadataBuilderBuildMethodName,
         "eventActionTypeField" to eventActionTypeFieldName,
         "eventEntriesField" to eventEntriesFieldName,
         "eventMetadataField" to eventMetadataFieldName,
@@ -505,86 +497,7 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         found
     } ?: error("KeyShortcut: could not resolve ActionBuilder popupLayout field")
 
-    // 6. MetadataBuilder class and members.
-    val metadataBuilderClass = allClasses.values.firstOrNull { cls ->
-        cls.methods.any { it.name == "<init>" && it.parameterTypes.isEmpty() } &&
-            cls.methods.any { !it.isStatic() && !it.isConstructor() && it.parameterTypes.isEmpty() && it.returnType == SOFT_KEY_DEF_DESC } &&
-            cls.methods.any { !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(SOFT_KEY_DEF_DESC) } &&
-            cls.methods.any { !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(ACTION_DEF_DESC) }
-    } ?: error("KeyShortcut: could not resolve MetadataBuilder class")
-
-    val metadataBuilderBuildCandidates = metadataBuilderClass.methods.filter {
-        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
-            it.parameterTypes.isEmpty() && it.returnType == SOFT_KEY_DEF_DESC
-    }
-    val metadataBuilderBuildMethod = metadataBuilderBuildCandidates.singleOrNull()
-        ?: metadataBuilderBuildCandidates.maxByOrNull { it.instructionList().size }
-        ?: error("KeyShortcut: could not resolve MetadataBuilder build method")
-
-    val metadataBuilderCopyCandidates = metadataBuilderClass.methods.filter {
-        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
-            it.paramTypeStrings() == listOf(SOFT_KEY_DEF_DESC)
-    }
-    val nonMergingCopyCandidates = metadataBuilderCopyCandidates.filterNot { candidate ->
-        candidate.invokedMethods().any { it.definingClass == actionBuilderClass.type }
-    }
-    val metadataBuilderCopyMethod = metadataBuilderCopyCandidates.singleOrNull()
-        ?: nonMergingCopyCandidates
-            .filter { it.returnType == "V" }
-            .maxByOrNull { candidate ->
-                candidate.referencedFields().count { it.definingClass == SOFT_KEY_DEF_DESC }
-            }
-        ?: metadataBuilderCopyCandidates
-            .filter { it.returnType == "V" }
-            .maxByOrNull { candidate ->
-                candidate.referencedFields().count { it.definingClass == SOFT_KEY_DEF_DESC }
-            }
-        ?: metadataBuilderCopyCandidates.maxByOrNull { candidate ->
-            candidate.referencedFields().count { it.definingClass == SOFT_KEY_DEF_DESC }
-        }
-        ?: error("KeyShortcut: could not resolve MetadataBuilder copy method")
-
-    // Resolve setActionDef(ActionDef) while excluding reset-and-set methods (which wipe PRESS)
-    // and mergeActionDef methods (which invoke ActionBuilder).
-    val metadataBuilderPutActionCandidates = metadataBuilderClass.methods.filter {
-        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
-            it.paramTypeStrings() == listOf(ACTION_DEF_DESC)
-    }
-    val nonDestructivePutCandidates = metadataBuilderPutActionCandidates.filterNot { candidate ->
-        candidate.invokedMethods().any { invoked ->
-            invoked.definingClass == actionBuilderClass.type ||
-                (invoked.definingClass == "Ljava/util/Arrays;" && invoked.name == "fill") ||
-                (invoked.definingClass == metadataBuilderClass.type &&
-                    invoked.parameterTypes.map { it.toString() } == listOf(ACTION_DEF_DESC))
-        }
-    }
-    val directSlotPutCandidates = nonDestructivePutCandidates.filter { candidate ->
-        val readsActionType = candidate.referencedFields(Opcode.IGET_OBJECT).any {
-            it.definingClass == ACTION_DEF_DESC && it.type == actionTypeDesc
-        }
-        val writesArraySlot = candidate.instructionList().any { it.opcode == Opcode.APUT_OBJECT }
-        val callsOrdinal = candidate.invokedMethods().any { it.name == "ordinal" }
-        readsActionType && writesArraySlot && callsOrdinal
-    }
-    val actionTypeAwarePutCandidates = nonDestructivePutCandidates.filter { candidate ->
-        candidate.referencedFields(Opcode.IGET_OBJECT).any {
-            it.definingClass == ACTION_DEF_DESC && it.type == actionTypeDesc
-        }
-    }
-    val metadataBuilderPutActionMethod = metadataBuilderPutActionCandidates.singleOrNull()
-        ?: directSlotPutCandidates.filter { it.returnType == "V" }.singleOrNull()
-        ?: directSlotPutCandidates.singleOrNull()
-        ?: directSlotPutCandidates.filter { it.returnType == "V" }.minByOrNull { it.instructionList().size }
-        ?: directSlotPutCandidates.minByOrNull { it.instructionList().size }
-        ?: actionTypeAwarePutCandidates.filter { it.returnType == "V" }.singleOrNull()
-        ?: actionTypeAwarePutCandidates.singleOrNull()
-        ?: actionTypeAwarePutCandidates.filter { it.returnType == "V" }.minByOrNull { it.instructionList().size }
-        ?: nonDestructivePutCandidates.filter { it.returnType == "V" }.maxByOrNull { it.instructionList().size }
-        ?: nonDestructivePutCandidates.maxByOrNull { it.instructionList().size }
-        ?: metadataBuilderPutActionCandidates.minByOrNull { it.instructionList().size }
-        ?: error("KeyShortcut: could not resolve MetadataBuilder putAction method")
-
-    // 7. Event class and InputMethodService event dispatcher method.
+    // 6. Event class and InputMethodService event dispatcher method.
     val eventClass = allClasses.values.singleOrNull { cls ->
         !AccessFlags.INTERFACE.isSet(cls.accessFlags) &&
             cls.instanceFields().any { it.type == actionTypeDesc } &&
@@ -634,7 +547,7 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
     val (imsClass, inputEventMethod) = imsMatches.singleOrNull()
         ?: error("KeyShortcut: could not uniquely resolve InputMethodService event dispatcher (found: ${imsMatches.size})")
 
-    // 8. PointerTracker class, pointerOwner method, scheduleLongPress method, and future field.
+    // 7. PointerTracker class, pointerOwner method, scheduleLongPress method, and future field.
     val pointerOwnerSignature = listOf(SOFT_KEY_VIEW_DESC, "F", "F", "J", "I")
     val pointerMatches = allClasses.values.mapNotNull { cls ->
         val method = cls.methods.firstOrNull { m ->
@@ -727,10 +640,6 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         actionBuilderPopupLayoutFieldName = actionBuilderPopupLayoutFieldName,
         copyActionMethodName = copyActionMethod.name,
         buildActionMethodName = buildActionMethod.name,
-        metadataBuilderDesc = metadataBuilderClass.type,
-        metadataBuilderCopyMethodName = metadataBuilderCopyMethod.name,
-        metadataBuilderPutActionMethodName = metadataBuilderPutActionMethod.name,
-        metadataBuilderBuildMethodName = metadataBuilderBuildMethod.name,
         eventDesc = eventClass.type,
         eventActionTypeFieldName = eventActionTypeField.name,
         eventEntriesFieldName = eventEntriesField.name,
