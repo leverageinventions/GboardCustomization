@@ -537,10 +537,21 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
     val (pointerTrackerClass, pointerOwnerMethod) = pointerMatches.singleOrNull()
         ?: error("KeyShortcut: could not uniquely resolve PointerTracker owner method (found: ${pointerMatches.size})")
 
-    val methodsCalledByPointerOwner = pointerOwnerMethod.invokedMethods()
-        .filter { it.definingClass == pointerTrackerClass.type && it.parameterTypes.isEmpty() && it.returnType == "V" }
-        .map { it.name }
-        .toSet()
+    val methodsByName = pointerTrackerClass.methods.groupBy { it.name }
+    val reachableFromPointerOwner = mutableSetOf<String>()
+    val frontier = ArrayDeque<Method>().apply { add(pointerOwnerMethod) }
+    repeat(3) {
+        repeat(frontier.size) {
+            val current = frontier.removeFirst()
+            for (invoked in current.invokedMethods()) {
+                if (invoked.definingClass == pointerTrackerClass.type &&
+                    reachableFromPointerOwner.add(invoked.name)
+                ) {
+                    methodsByName[invoked.name]?.forEach { frontier.addLast(it) }
+                }
+            }
+        }
+    }
 
     val scheduleCandidates = pointerTrackerClass.methods.filter { m ->
         !m.isStatic() &&
@@ -556,9 +567,20 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
                     isFutureType(invoked.returnType, allClasses)
             }
     }
-    val scheduleLongPressMethod = scheduleCandidates.firstOrNull { it.name in methodsCalledByPointerOwner }
-        ?: scheduleCandidates.singleOrNull()
-        ?: error("KeyShortcut: could not uniquely resolve PointerTracker scheduleLongPress method (candidates: ${scheduleCandidates.map { it.name }})")
+    val actionAwareCandidates = scheduleCandidates.filter { m ->
+        m.referencedFields().any { it.type == actionTypeDesc || it.definingClass == actionTypeDesc } ||
+            m.invokedMethods().any {
+                it.definingClass == SOFT_KEY_DEF_DESC && it.name == exactActionLookupMethod.name
+            }
+    }
+    val reachableCandidates = scheduleCandidates.filter { it.name in reachableFromPointerOwner }
+    val scheduleLongPressMethod = scheduleCandidates.singleOrNull()
+        ?: actionAwareCandidates.singleOrNull()
+        ?: reachableCandidates.singleOrNull()
+        ?: actionAwareCandidates.minByOrNull { it.name }
+        ?: reachableCandidates.minByOrNull { it.name }
+        ?: scheduleCandidates.minByOrNull { it.name }
+        ?: error("KeyShortcut: could not resolve PointerTracker scheduleLongPress method")
 
     return ResolvedBindings(
         softKeyBindMethodName = softKeyBindMethod.name,
