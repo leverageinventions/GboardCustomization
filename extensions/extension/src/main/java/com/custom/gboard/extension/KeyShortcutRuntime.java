@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.Future;
 
 /**
  * Standalone long-press shortcut engine for Gboard.
@@ -56,6 +57,7 @@ public final class KeyShortcutRuntime {
     };
 
     private static final Map<String, ShortcutSpec> LETTER_SHORTCUTS = new HashMap<>(32);
+    private static final Map<Integer, ShortcutSpec> SHORTCUT_BY_CODE = new HashMap<>(48);
     private static final ShortcutSpec[] DIGIT_SHORTCUTS = new ShortcutSpec[10];
 
     static {
@@ -91,11 +93,14 @@ public final class KeyShortcutRuntime {
 
         // Dynamic 0-9 number key snippet actions (shown only when configured in Tweaks).
         for (int digit = 0; digit <= 9; digit++) {
-            DIGIT_SHORTCUTS[digit] = new ShortcutSpec(
+            ShortcutSpec spec = new ShortcutSpec(
                     -0x27f0 - digit,
                     0,
                     "★" + SUBSCRIPT_DIGITS[digit],
-                    KeyShortcutHelper.SPECIAL_DIGIT_SNIPPET_BASE + digit);
+                    KeyShortcutHelper.SPECIAL_DIGIT_SNIPPET_BASE + digit,
+                    digit);
+            DIGIT_SHORTCUTS[digit] = spec;
+            SHORTCUT_BY_CODE.put(spec.actionCode, spec);
         }
     }
 
@@ -117,7 +122,9 @@ public final class KeyShortcutRuntime {
 
     private static void registerLetter(
             String letter, int actionCode, int iconResId, String label, int dispatchId) {
-        LETTER_SHORTCUTS.put(letter, new ShortcutSpec(actionCode, iconResId, label, dispatchId));
+        ShortcutSpec spec = new ShortcutSpec(actionCode, iconResId, label, dispatchId, -1);
+        LETTER_SHORTCUTS.put(letter, spec);
+        SHORTCUT_BY_CODE.put(actionCode, spec);
     }
 
     /**
@@ -220,13 +227,15 @@ public final class KeyShortcutRuntime {
                 return false;
             }
 
-            Object metadata = handles.extractEventMetadata(event);
-            String pressText = handles.extractPressText(metadata);
-            ShortcutSpec spec = resolveShortcut(pressText);
-            if (spec == null || spec.actionCode != selectedCode) {
+            ShortcutSpec spec = SHORTCUT_BY_CODE.get(selectedCode);
+            if (spec == null) {
+                return false;
+            }
+            if (spec.digit >= 0 && !KeyShortcutHelper.hasDigitSnippet(spec.digit)) {
                 return false;
             }
 
+            CustomSettingsHelper.ensureInitialized(service);
             InputConnection connection = service.getCurrentInputConnection();
             KeyShortcutHelper.perform(service, connection, spec.dispatchId, true);
             return true;
@@ -238,8 +247,8 @@ public final class KeyShortcutRuntime {
 
     /**
      * Hooked before every return of Gboard's {@code PointerTracker} pointer-owner method.
-     * Ensures Gboard schedules its native long-press timer when the touched key contains one of
-     * our assigned shortcuts.
+     * Schedules Gboard's native long-press timer only when it is not already pending and the
+     * touched key contains one of our assigned shortcuts.
      */
     public static void maybeEnsureLongPressScheduled(Object pointerTracker, View softKeyView) {
         if (pointerTracker == null || softKeyView == null) {
@@ -247,7 +256,7 @@ public final class KeyShortcutRuntime {
         }
         try {
             ReflectionHandles handles = getHandles(pointerTracker.getClass().getClassLoader());
-            if (handles == null) {
+            if (handles == null || handles.isLongPressScheduled(pointerTracker)) {
                 return;
             }
             Object metadata = handles.extractSoftKeyMetadata(softKeyView);
@@ -338,12 +347,14 @@ public final class KeyShortcutRuntime {
         final int iconResId;
         final String label;
         final int dispatchId;
+        final int digit;
 
-        ShortcutSpec(int actionCode, int iconResId, String label, int dispatchId) {
+        ShortcutSpec(int actionCode, int iconResId, String label, int dispatchId, int digit) {
             this.actionCode = actionCode;
             this.iconResId = iconResId;
             this.label = label;
             this.dispatchId = dispatchId;
+            this.digit = digit;
         }
     }
 
@@ -373,6 +384,7 @@ public final class KeyShortcutRuntime {
         private final Field eventEntriesField;
         private final Field eventMetadataField;
         private final Method scheduleLongPressMethod;
+        private final Field longPressFutureField;
         private final Class<?> actionEntryClass;
         private final Object pressActionType;
         private final Object longPressActionType;
@@ -433,6 +445,7 @@ public final class KeyShortcutRuntime {
             eventMetadataField = field(eventClass, cfg, "eventMetadataField");
 
             scheduleLongPressMethod = method(pointerTrackerClass, cfg, "scheduleLongPressMethod");
+            longPressFutureField = field(pointerTrackerClass, cfg, "longPressFutureField");
 
             pressActionType = enumValue(actionTypeClass, "PRESS");
             longPressActionType = enumValue(actionTypeClass, "LONG_PRESS");
@@ -519,6 +532,18 @@ public final class KeyShortcutRuntime {
             return buildMetadataMethod.invoke(metadataBuilder);
         }
 
+        boolean isLongPressScheduled(Object pointerTracker) throws IllegalAccessException {
+            if (pointerTracker == null) {
+                return false;
+            }
+            Object future = longPressFutureField.get(pointerTracker);
+            if (future instanceof Future<?>) {
+                Future<?> scheduled = (Future<?>) future;
+                return !scheduled.isDone() && !scheduled.isCancelled();
+            }
+            return false;
+        }
+
         void scheduleLongPress(Object pointerTracker) throws Throwable {
             if (pointerTracker != null) {
                 scheduleLongPressMethod.invoke(pointerTracker);
@@ -530,6 +555,7 @@ public final class KeyShortcutRuntime {
             return actionType instanceof Enum<?> ? ((Enum<?>) actionType).name() : null;
         }
 
+        @SuppressWarnings("unused")
         Object extractEventMetadata(Object event) throws IllegalAccessException {
             return event == null ? null : eventMetadataField.get(event);
         }
