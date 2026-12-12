@@ -24,6 +24,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.UserManager;
 import android.preference.PreferenceManager;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.method.PasswordTransformationMethod;
 import android.text.method.SingleLineTransformationMethod;
@@ -60,6 +61,35 @@ public final class CustomSettingsHelper {
 
     public static final String ACTION_OPEN_CUSTOMIZATION =
             "com.custom.gboard.OPEN_CUSTOMIZATION";
+
+    private static final String[][] LETTER_SHORTCUT_DEFAULTS = {
+        {"Select All", "A"},
+        {"Copy", "C"},
+        {"Cut", "X"},
+        {"Paste Plain", "V"},
+        {"Paste Formatted", "F"},
+        {"Undo", "Z"},
+        {"Redo", "Y"},
+        {"Clear All", "D"},
+        {"Line Start", "H"},
+        {"Line End", "J"},
+        {"Doc Start", "B"},
+        {"Doc End", "E"},
+        {"Select Line", "K"},
+        {"Select Word", "W"},
+        {"Indent", "T"},
+        {"Unindent", "R"},
+        {"Uppercase", "U"},
+        {"Lowercase", "L"},
+        {"Capitalize", "S"},
+        {"Toggle Comment", "I"},
+        {"Casual Message", "M"},
+        {"Find Next", "N"},
+        {"Find Previous", "P"},
+        {"Replace All", "O"},
+        {"Gemini Action 1", "G"},
+        {"Gemini Action 2", "Q"}
+    };
 
     private static final String PREFS_NAME = "gboard_tweaks_settings";
     private static final String KEY_SNIPPET_PREFIX = "digit_snippet_";
@@ -543,6 +573,75 @@ public final class CustomSettingsHelper {
             hasPreviousSection = true;
 
             LinearLayout snippetsCard = createSectionCard(activity, cardBg);
+
+            // --- Item 1.0: Letter Key Shortcuts (A-Z) [collapsible, read-only preview] ---
+            LinearLayout letterShortcutsBody = new LinearLayout(activity);
+            letterShortcutsBody.setOrientation(LinearLayout.VERTICAL);
+            letterShortcutsBody.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            InputFilter[] singleCharFilter = new InputFilter[]{new InputFilter.LengthFilter(1)};
+            int letterPadH = dp(activity, 4);
+            int letterPadV = dp(activity, 11);
+            int letterBoxWidth = dp(activity, 44);
+
+            for (String[] entry : LETTER_SHORTCUT_DEFAULTS) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                rowParams.topMargin = dp(activity, 10);
+                row.setLayoutParams(rowParams);
+
+                TextView actionLabel = new TextView(activity);
+                actionLabel.setText(entry[0]);
+                actionLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+                actionLabel.setTextColor(primaryText);
+                LinearLayout.LayoutParams labelParams = new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                labelParams.rightMargin = dp(activity, 12);
+                actionLabel.setLayoutParams(labelParams);
+                row.addView(actionLabel);
+
+                EditText letterInput = createStyledInput(
+                        activity,
+                        entry[1],
+                        "",
+                        InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS,
+                        primaryText,
+                        hintText,
+                        inputBg);
+                letterInput.setSingleLine(true);
+                letterInput.setGravity(Gravity.CENTER);
+                letterInput.setTypeface(Typeface.DEFAULT_BOLD);
+                letterInput.setPadding(letterPadH, letterPadV, letterPadH, letterPadV);
+                letterInput.setFilters(singleCharFilter);
+                letterInput.setFocusable(false);
+                letterInput.setFocusableInTouchMode(false);
+                letterInput.setClickable(false);
+                letterInput.setLongClickable(false);
+                letterInput.setCursorVisible(false);
+                letterInput.setKeyListener(null);
+                letterInput.setLayoutParams(new LinearLayout.LayoutParams(
+                        letterBoxWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
+                row.addView(letterInput);
+
+                letterShortcutsBody.addView(row);
+            }
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Letter Key Shortcuts (A-Z)",
+                    "Long-press A-Z on the alphabet keyboard to trigger each action. Preview of current key assignments (read-only for now).",
+                    letterShortcutsBody,
+                    primaryText,
+                    helperText,
+                    rippleColor);
+
+            snippetsCard.addView(createInnerDivider(activity, dividerColor));
 
             // --- Item 1.1: Number Key Snippets (0-9) [collapsible, collapsed by default] ---
             LinearLayout snippetsBody = new LinearLayout(activity);
