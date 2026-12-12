@@ -595,8 +595,8 @@ public final class CustomSettingsHelper {
                     ViewGroup.LayoutParams.WRAP_CONTENT));
 
             InputFilter[] singleCharFilter = new InputFilter[]{new InputFilter.LengthFilter(1)};
+            int compactPadV = dp(activity, 7);
             int letterPadH = dp(activity, 4);
-            int letterPadV = dp(activity, 11);
             int letterBoxWidth = dp(activity, 44);
 
             for (String[] entry : LETTER_SHORTCUT_DEFAULTS) {
@@ -606,7 +606,7 @@ public final class CustomSettingsHelper {
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
-                rowParams.topMargin = dp(activity, 10);
+                rowParams.topMargin = dp(activity, 6);
                 row.setLayoutParams(rowParams);
 
                 TextView actionLabel = new TextView(activity);
@@ -630,7 +630,9 @@ public final class CustomSettingsHelper {
                         inputBg);
                 letterInput.setSingleLine(true);
                 letterInput.setGravity(Gravity.CENTER);
-                letterInput.setPadding(letterPadH, letterPadV, letterPadH, letterPadV);
+                letterInput.setMinHeight(0);
+                letterInput.setMinimumHeight(0);
+                letterInput.setPadding(letterPadH, compactPadV, letterPadH, compactPadV);
                 letterInput.setFilters(singleCharFilter);
                 letterInput.setFocusable(false);
                 letterInput.setFocusableInTouchMode(false);
@@ -663,6 +665,7 @@ public final class CustomSettingsHelper {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT));
 
+            int snippetPadH = dp(activity, 14);
             for (int i = 0; i < 10; i++) {
                 LinearLayout row = new LinearLayout(activity);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -670,7 +673,7 @@ public final class CustomSettingsHelper {
                 LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT);
-                rowParams.topMargin = dp(activity, 10);
+                rowParams.topMargin = dp(activity, 6);
                 row.setLayoutParams(rowParams);
 
                 TextView badge = new TextView(activity);
@@ -695,6 +698,9 @@ public final class CustomSettingsHelper {
                         hintText,
                         inputBg);
                 input.setMaxLines(4);
+                input.setMinHeight(0);
+                input.setMinimumHeight(0);
+                input.setPadding(snippetPadH, compactPadV, snippetPadH, compactPadV);
                 input.setLayoutParams(new LinearLayout.LayoutParams(
                         0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 row.addView(input);
@@ -706,7 +712,7 @@ public final class CustomSettingsHelper {
                     activity,
                     snippetsCard,
                     "Number Key Snippets (0-9)",
-                    "Long-press 0-9 on the ?123 keyboard to insert snippet. Leave blank the corresponding fields below to keep stock.",
+                    "Long-press 0-9 on the ?123 keyboard to insert each snippet. Leave blank the corresponding fields below to keep stock.",
                     snippetsBody,
                     primaryText,
                     helperText,
