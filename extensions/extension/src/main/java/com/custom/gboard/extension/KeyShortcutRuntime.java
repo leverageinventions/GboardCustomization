@@ -529,7 +529,12 @@ public final class KeyShortcutRuntime {
             Object metadataBuilder = metadataBuilderConstructor.newInstance();
             copyMetadataMethod.invoke(metadataBuilder, metadata);
             putActionMethod.invoke(metadataBuilder, patchedAction);
-            return buildMetadataMethod.invoke(metadataBuilder);
+            Object rebuilt = buildMetadataMethod.invoke(metadataBuilder);
+            if (rebuilt == null || exactActionLookupMethod.invoke(rebuilt, pressActionType) == null) {
+                Log.e(TAG, "Rebuilt SoftKeyDef lost PRESS action; keeping stock metadata");
+                return null;
+            }
+            return rebuilt;
         }
 
         boolean isLongPressScheduled(Object pointerTracker) throws IllegalAccessException {
