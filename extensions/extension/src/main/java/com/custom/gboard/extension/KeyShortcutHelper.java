@@ -510,7 +510,7 @@ public final class KeyShortcutHelper {
     }
 
     /*************************************************************************
-     * CASE TRANSFORMATIONS: UPPER, LOWER, SENTENCE / TITLE CASE (U, L, S)
+     * CASE TRANSFORMATIONS: UPPER, LOWER, TITLE / SENTENCE CASE (U, L, S)
      *************************************************************************/
 
     private static boolean performCaseAction(InputConnection connection, int actionId) {
@@ -548,10 +548,10 @@ public final class KeyShortcutHelper {
         } else if (actionId == SPECIAL_CASE_LOWER) {
             transformed = original.toLowerCase(locale);
         } else {
-            String sentence = toSentenceCase(original, locale);
-            transformed = (hadSelection && sentence.equals(original))
-                    ? toTitleCase(original, locale)
-                    : sentence;
+            String title = toTitleCase(original, locale);
+            transformed = (hadSelection && title.equals(original))
+                    ? toSentenceCase(original, locale)
+                    : title;
         }
 
         if (transformed.equals(original)) {
