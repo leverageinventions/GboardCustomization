@@ -163,6 +163,26 @@ private fun extendsClass(
     return false
 }
 
+private fun isFutureType(
+    typeDesc: String,
+    allClasses: Map<String, ClassDef>,
+    visited: MutableSet<String> = mutableSetOf(),
+): Boolean {
+    if (typeDesc == "Ljava/util/concurrent/Future;" ||
+        typeDesc == "Ljava/util/concurrent/ScheduledFuture;" ||
+        typeDesc.endsWith("Future;")
+    ) {
+        return true
+    }
+    if (!visited.add(typeDesc)) return false
+    val cls = allClasses[typeDesc] ?: return false
+    if (cls.interfaces.any { isFutureType(it.toString(), allClasses, visited) }) {
+        return true
+    }
+    val superDesc = cls.superclass ?: return false
+    return isFutureType(superDesc, allClasses, visited)
+}
+
 /**
  * Traces which instance field on [Method.definingClass] receives parameter [paramSlotIndex]
  * (0-based excluding `this`, assuming single-word parameters up to that slot).
@@ -525,14 +545,15 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
     val scheduleCandidates = pointerTrackerClass.methods.filter { m ->
         !m.isStatic() &&
             !m.isConstructor() &&
+            !m.isSyntheticOrBridge() &&
             m.parameterTypes.isEmpty() &&
             m.returnType == "V" &&
             m.referencedFields(Opcode.IPUT_OBJECT).any { ref ->
-                ref.definingClass == pointerTrackerClass.type && ref.type.endsWith("Future;")
+                ref.definingClass == pointerTrackerClass.type && isFutureType(ref.type, allClasses)
             } &&
             m.invokedMethods().any { invoked ->
                 invoked.parameterTypes.any { it.toString() == "Ljava/util/concurrent/TimeUnit;" } ||
-                    invoked.returnType.endsWith("Future;")
+                    isFutureType(invoked.returnType, allClasses)
             }
     }
     val scheduleLongPressMethod = scheduleCandidates.firstOrNull { it.name in methodsCalledByPointerOwner }
