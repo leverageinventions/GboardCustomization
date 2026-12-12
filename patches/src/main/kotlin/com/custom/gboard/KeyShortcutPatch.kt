@@ -525,7 +525,15 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
             it.paramTypeStrings() == listOf(SOFT_KEY_DEF_DESC)
     }
+    val nonMergingCopyCandidates = metadataBuilderCopyCandidates.filterNot { candidate ->
+        candidate.invokedMethods().any { it.definingClass == actionBuilderClass.type }
+    }
     val metadataBuilderCopyMethod = metadataBuilderCopyCandidates.singleOrNull()
+        ?: nonMergingCopyCandidates
+            .filter { it.returnType == "V" }
+            .maxByOrNull { candidate ->
+                candidate.referencedFields().count { it.definingClass == SOFT_KEY_DEF_DESC }
+            }
         ?: metadataBuilderCopyCandidates
             .filter { it.returnType == "V" }
             .maxByOrNull { candidate ->
@@ -536,20 +544,43 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         }
         ?: error("KeyShortcut: could not resolve MetadataBuilder copy method")
 
+    // Resolve setActionDef(ActionDef) while excluding reset-and-set methods (which wipe PRESS)
+    // and mergeActionDef methods (which invoke ActionBuilder).
     val metadataBuilderPutActionCandidates = metadataBuilderClass.methods.filter {
         !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
             it.paramTypeStrings() == listOf(ACTION_DEF_DESC)
     }
+    val nonDestructivePutCandidates = metadataBuilderPutActionCandidates.filterNot { candidate ->
+        candidate.invokedMethods().any { invoked ->
+            invoked.definingClass == actionBuilderClass.type ||
+                (invoked.definingClass == "Ljava/util/Arrays;" && invoked.name == "fill") ||
+                (invoked.definingClass == metadataBuilderClass.type &&
+                    invoked.parameterTypes.map { it.toString() } == listOf(ACTION_DEF_DESC))
+        }
+    }
+    val directSlotPutCandidates = nonDestructivePutCandidates.filter { candidate ->
+        val readsActionType = candidate.referencedFields(Opcode.IGET_OBJECT).any {
+            it.definingClass == ACTION_DEF_DESC && it.type == actionTypeDesc
+        }
+        val writesArraySlot = candidate.instructionList().any { it.opcode == Opcode.APUT_OBJECT }
+        val callsOrdinal = candidate.invokedMethods().any { it.name == "ordinal" }
+        readsActionType && writesArraySlot && callsOrdinal
+    }
+    val actionTypeAwarePutCandidates = nonDestructivePutCandidates.filter { candidate ->
+        candidate.referencedFields(Opcode.IGET_OBJECT).any {
+            it.definingClass == ACTION_DEF_DESC && it.type == actionTypeDesc
+        }
+    }
     val metadataBuilderPutActionMethod = metadataBuilderPutActionCandidates.singleOrNull()
-        ?: metadataBuilderPutActionCandidates
-            .filter { it.returnType == "V" }
-            .filterNot { candidate ->
-                candidate.invokedMethods().any { it.definingClass == actionBuilderClass.type }
-            }
-            .minByOrNull { it.instructionList().size }
-        ?: metadataBuilderPutActionCandidates
-            .filter { it.returnType == "V" }
-            .minByOrNull { it.instructionList().size }
+        ?: directSlotPutCandidates.filter { it.returnType == "V" }.singleOrNull()
+        ?: directSlotPutCandidates.singleOrNull()
+        ?: directSlotPutCandidates.filter { it.returnType == "V" }.minByOrNull { it.instructionList().size }
+        ?: directSlotPutCandidates.minByOrNull { it.instructionList().size }
+        ?: actionTypeAwarePutCandidates.filter { it.returnType == "V" }.singleOrNull()
+        ?: actionTypeAwarePutCandidates.singleOrNull()
+        ?: actionTypeAwarePutCandidates.filter { it.returnType == "V" }.minByOrNull { it.instructionList().size }
+        ?: nonDestructivePutCandidates.filter { it.returnType == "V" }.maxByOrNull { it.instructionList().size }
+        ?: nonDestructivePutCandidates.maxByOrNull { it.instructionList().size }
         ?: metadataBuilderPutActionCandidates.minByOrNull { it.instructionList().size }
         ?: error("KeyShortcut: could not resolve MetadataBuilder putAction method")
 
