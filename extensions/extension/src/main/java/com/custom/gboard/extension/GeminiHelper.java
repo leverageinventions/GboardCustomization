@@ -3,18 +3,31 @@ package com.custom.gboard.extension;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+import android.view.Window;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.lang.ref.WeakReference;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -66,6 +79,9 @@ public final class GeminiHelper {
     private static final int MAX_ERROR_LOG_CHARS = 4000;
     private static final int MAX_TOAST_CHARS = 100;
     private static final int FALLBACK_SURROUNDING_CHARS = 20_000;
+    private static final long OVERLAY_TOAST_DURATION_MS = 2_000L;
+    private static final int OVERLAY_TOAST_BOTTOM_MARGIN_DP = 24;
+    private static final int OVERLAY_TOAST_BG_COLOR = 0xDD222222;
 
     private static final double TEMPERATURE_ACTION_1 = 0.4;
     private static final double TEMPERATURE_ACTION_2 = 0.5;
@@ -89,13 +105,16 @@ public final class GeminiHelper {
             Pattern.compile("\\r\\n?");
     private static final Pattern ACTION1_DASH_SEP_PATTERN =
             Pattern.compile("^([\\s\\S]+)\\n[ \\t]*---[ \\t]*\\n([\\s\\S]+)$");
+    // Requires exactly 3 empty lines (4 consecutive newlines with no whitespace on empty lines).
     private static final Pattern ACTION1_BLANK_LINE_SEP_PATTERN =
-            Pattern.compile("^([\\s\\S]+)\\n{2,}([^\\n]+)$");
-    private static final Pattern ACTION2_TRAILING_PERIOD_PATTERN =
+            Pattern.compile("^([\\s\\S]+)\\n{4,}([^\\n]+)$");
+    private static final Pattern TRAILING_PERIOD_PATTERN =
             Pattern.compile("(?<!\\.)\\.$");
 
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
-    private static Toast activeToast = null;
+    private static Toast activeSystemToast = null;
+    private static WeakReference<TextView> activeOverlayView = null;
+    private static Runnable activeOverlayRemoval = null;
     private static final AtomicBoolean IN_FLIGHT = new AtomicBoolean(false);
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor(
             new ThreadFactory() {
@@ -117,7 +136,7 @@ public final class GeminiHelper {
     /**
      * Action 1 (G): Edits or generates text from the active input field (selection or full field).
      */
-    public static boolean performAction1(Context context, final InputConnection connection) {
+    public static boolean performAction1(final Context context, final InputConnection connection) {
         if (context == null || connection == null) {
             return false;
         }
@@ -132,25 +151,27 @@ public final class GeminiHelper {
 
         final String apiKey = CustomSettingsHelper.getGeminiApiKey();
         if (apiKey.isEmpty()) {
-            showToast(app, "Error: Missing API Key");
+            showToast(context, "Error: Missing API Key");
             logError(app, "Error: Missing GEMINI_API_KEY");
             return true;
         }
 
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            showToast(app, "Gemini is already running...");
+            showToast(context, "Gemini is already running...");
             return true;
         }
 
         final String systemInstruction = CustomSettingsHelper.getGeminiAction1Prompt();
         final String userContent = buildAction1UserContent(cleanText);
 
-        showToast(app, "Gemini...");
+        final WeakReference<Context> uiContextRef = new WeakReference<Context>(context);
+        showToast(context, "Gemini...");
         EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     final GeminiResult result = callGemini(
+                            uiContextRef,
                             app,
                             apiKey,
                             userContent,
@@ -158,11 +179,12 @@ public final class GeminiHelper {
                             TEMPERATURE_ACTION_1,
                             MAX_OUTPUT_TOKENS);
                     if (result.ok && result.text != null && !result.text.isEmpty()) {
-                        deliverResultToEditor(app, connection, snapshot, result.text);
+                        deliverResultToEditor(uiContextRef, app, connection, snapshot, result.text);
                     }
                 } catch (Throwable err) {
                     String msg = formatThrowable(err);
-                    showToast(app, "Fatal: " + truncate(msg, MAX_TOAST_CHARS));
+                    showToast(resolveToastContext(uiContextRef, app),
+                            "Fatal: " + truncate(msg, MAX_TOAST_CHARS));
                     logError(app, "[GeminiAction1] Fatal: " + msg);
                 } finally {
                     IN_FLIGHT.set(false);
@@ -175,7 +197,7 @@ public final class GeminiHelper {
     /**
      * Action 2 (Q): Generates a direct reply from clipboard text, using any input text as a hint.
      */
-    public static boolean performAction2(Context context, final InputConnection connection) {
+    public static boolean performAction2(final Context context, final InputConnection connection) {
         if (context == null || connection == null) {
             return false;
         }
@@ -185,7 +207,7 @@ public final class GeminiHelper {
         String rawClip = readClipboardText(app);
         String clipText = normalizeLineEndings(rawClip).trim();
         if (clipText.isEmpty()) {
-            showToast(app, "Clipboard is empty");
+            showToast(context, "Clipboard is empty");
             return true;
         }
         if (clipText.length() > MAX_CLIPBOARD_CHARS) {
@@ -194,13 +216,13 @@ public final class GeminiHelper {
 
         final String apiKey = CustomSettingsHelper.getGeminiApiKey();
         if (apiKey.isEmpty()) {
-            showToast(app, "Error: Missing API Key");
+            showToast(context, "Error: Missing API Key");
             logError(app, "Error: Missing GEMINI_API_KEY");
             return true;
         }
 
         if (!IN_FLIGHT.compareAndSet(false, true)) {
-            showToast(app, "Gemini is already running...");
+            showToast(context, "Gemini is already running...");
             return true;
         }
 
@@ -212,12 +234,14 @@ public final class GeminiHelper {
                 : "Received messages:\n" + clipText
                         + "\n\nAdditional instruction for my reply:\n" + hint;
 
-        showToast(app, "Gemini...");
+        final WeakReference<Context> uiContextRef = new WeakReference<Context>(context);
+        showToast(context, "Gemini...");
         EXECUTOR.execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     final GeminiResult result = callGemini(
+                            uiContextRef,
                             app,
                             apiKey,
                             userContent,
@@ -225,17 +249,12 @@ public final class GeminiHelper {
                             TEMPERATURE_ACTION_2,
                             MAX_OUTPUT_TOKENS);
                     if (result.ok && result.text != null && !result.text.isEmpty()) {
-                        String cleaned = ACTION2_TRAILING_PERIOD_PATTERN
-                                .matcher(result.text)
-                                .replaceFirst("")
-                                .trim();
-                        if (!cleaned.isEmpty()) {
-                            deliverResultToEditor(app, connection, snapshot, cleaned);
-                        }
+                        deliverResultToEditor(uiContextRef, app, connection, snapshot, result.text);
                     }
                 } catch (Throwable err) {
                     String msg = formatThrowable(err);
-                    showToast(app, "Fatal: " + truncate(msg, MAX_TOAST_CHARS));
+                    showToast(resolveToastContext(uiContextRef, app),
+                            "Fatal: " + truncate(msg, MAX_TOAST_CHARS));
                     logError(app, "[GeminiAction2] Fatal: " + msg);
                 } finally {
                     IN_FLIGHT.set(false);
@@ -244,6 +263,7 @@ public final class GeminiHelper {
         });
         return true;
     }
+
 
     /*************************************************************************
      * ACTION 1 PROMPT PARSING
@@ -279,6 +299,7 @@ public final class GeminiHelper {
      *************************************************************************/
 
     private static GeminiResult callGemini(
+            WeakReference<Context> uiContextRef,
             Context app,
             String apiKey,
             String userContent,
@@ -392,7 +413,7 @@ public final class GeminiHelper {
                                 String toastMsg = notes.isEmpty()
                                         ? usedModel
                                         : usedModel + " (" + joinList(notes, ", ") + ")";
-                                showToast(app, toastMsg);
+                                showToast(resolveToastContext(uiContextRef, app), toastMsg);
                                 if (!notes.isEmpty() || !errorDetails.isEmpty()) {
                                     logError(app, errorDetails.isEmpty()
                                             ? toastMsg
@@ -440,7 +461,7 @@ public final class GeminiHelper {
                 ? "Error: "
                 : "Error (" + joinList(notes, ", ") + "): ";
         String failMsg = failSummary + (lastError.isEmpty() ? "No response" : lastError);
-        showToast(app, truncate(failMsg, MAX_TOAST_CHARS));
+        showToast(resolveToastContext(uiContextRef, app), truncate(failMsg, MAX_TOAST_CHARS));
         logError(app, errorDetails.isEmpty()
                 ? failMsg
                 : failSummary + "\n" + joinList(errorDetails, "\n"));
@@ -542,10 +563,11 @@ public final class GeminiHelper {
                 sb.append(text);
             }
         }
-        return sb.toString()
+        String cleaned = sb.toString()
                 .replace("¿", "")
                 .replace("¡", "")
                 .trim();
+        return TRAILING_PERIOD_PATTERN.matcher(cleaned).replaceFirst("").trim();
     }
 
     /*************************************************************************
@@ -614,6 +636,7 @@ public final class GeminiHelper {
     }
 
     private static void deliverResultToEditor(
+            final WeakReference<Context> uiContextRef,
             final Context app,
             final InputConnection connection,
             final InputSnapshot snapshot,
@@ -626,7 +649,7 @@ public final class GeminiHelper {
                 }
                 // If the field closed or lost focus while waiting, preserve the result on clipboard.
                 if (copyToClipboard(app, resultText)) {
-                    showToast(app, "Response copied to clipboard");
+                    showToast(resolveToastContext(uiContextRef, app), "Response copied to clipboard");
                 }
             }
         });
@@ -807,24 +830,151 @@ public final class GeminiHelper {
         setStateString(getStatePrefs(app), KEY_LAST_ERROR, entry);
     }
 
-    private static void showToast(final Context app, final String message) {
-        if (app == null || message == null || message.isEmpty()) {
+    private static void showToast(final Context uiContext, final String message) {
+        if (uiContext == null || message == null || message.isEmpty()) {
             return;
         }
         MAIN_HANDLER.post(new Runnable() {
             @Override
             public void run() {
-                try {
-                    if (activeToast != null) {
-                        activeToast.cancel();
+                dismissActiveOverlayToast();
+                if (activeSystemToast != null) {
+                    try {
+                        activeSystemToast.cancel();
+                    } catch (Throwable ignored) {
+                        // Best-effort cancellation.
                     }
-                    activeToast = Toast.makeText(app, message, Toast.LENGTH_SHORT);
-                    activeToast.show();
+                    activeSystemToast = null;
+                }
+                if (tryShowImeOverlayToast(uiContext, message)) {
+                    return;
+                }
+                try {
+                    activeSystemToast = Toast.makeText(
+                            getAppContext(uiContext), message, Toast.LENGTH_SHORT);
+                    activeSystemToast.show();
                 } catch (Throwable ignored) {
-                    // Best-effort toast.
+                    // Best-effort fallback toast.
                 }
             }
         });
+    }
+
+    private static Context resolveToastContext(WeakReference<Context> uiContextRef, Context app) {
+        Context uiContext = uiContextRef != null ? uiContextRef.get() : null;
+        return uiContext != null ? uiContext : app;
+    }
+
+    private static boolean tryShowImeOverlayToast(Context context, String message) {
+        try {
+            InputMethodService service = unwrapInputMethodService(context);
+            if (service == null || !service.isInputViewShown() || service.getWindow() == null) {
+                return false;
+            }
+            Window window = service.getWindow().getWindow();
+            if (window == null) {
+                return false;
+            }
+            View decorView = window.getDecorView();
+            if (!(decorView instanceof FrameLayout) || !decorView.isAttachedToWindow()) {
+                return false;
+            }
+            final FrameLayout host = (FrameLayout) decorView;
+            Context viewContext = decorView.getContext() != null ? decorView.getContext() : context;
+
+            final TextView toastView = new TextView(viewContext);
+            toastView.setText(message);
+            toastView.setTextColor(Color.WHITE);
+            toastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            toastView.setGravity(Gravity.CENTER);
+            toastView.setClickable(false);
+            toastView.setFocusable(false);
+
+            int padH = dp(viewContext, 16);
+            int padV = dp(viewContext, 9);
+            toastView.setPadding(padH, padV, padH, padV);
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(OVERLAY_TOAST_BG_COLOR);
+            bg.setCornerRadius(dp(viewContext, 18));
+            toastView.setBackground(bg);
+            toastView.setElevation(dp(viewContext, 8));
+
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            params.bottomMargin = dp(viewContext, OVERLAY_TOAST_BOTTOM_MARGIN_DP);
+            params.leftMargin = dp(viewContext, 16);
+            params.rightMargin = dp(viewContext, 16);
+
+            host.addView(toastView, params);
+            activeOverlayView = new WeakReference<TextView>(toastView);
+            activeOverlayRemoval = new Runnable() {
+                @Override
+                public void run() {
+                    removeViewFromParent(toastView);
+                    if (activeOverlayView != null && activeOverlayView.get() == toastView) {
+                        activeOverlayView = null;
+                        activeOverlayRemoval = null;
+                    }
+                }
+            };
+            MAIN_HANDLER.postDelayed(activeOverlayRemoval, OVERLAY_TOAST_DURATION_MS);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void dismissActiveOverlayToast() {
+        if (activeOverlayRemoval != null) {
+            MAIN_HANDLER.removeCallbacks(activeOverlayRemoval);
+            activeOverlayRemoval = null;
+        }
+        if (activeOverlayView != null) {
+            removeViewFromParent(activeOverlayView.get());
+            activeOverlayView = null;
+        }
+    }
+
+    private static void removeViewFromParent(View view) {
+        if (view == null) {
+            return;
+        }
+        try {
+            ViewParent parent = view.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(view);
+            }
+        } catch (Throwable ignored) {
+            // Best-effort cleanup.
+        }
+    }
+
+    private static InputMethodService unwrapInputMethodService(Context context) {
+        Context current = context;
+        for (int depth = 0; current != null && depth < 12; depth++) {
+            if (current instanceof InputMethodService) {
+                return (InputMethodService) current;
+            }
+            if (!(current instanceof ContextWrapper)) {
+                return null;
+            }
+            Context base = ((ContextWrapper) current).getBaseContext();
+            if (base == current) {
+                return null;
+            }
+            current = base;
+        }
+        return null;
+    }
+
+    private static int dp(Context context, int value) {
+        float density = context != null && context.getResources() != null
+                ? context.getResources().getDisplayMetrics().density
+                : 1f;
+        return Math.round(value * density);
     }
 
     private static String normalizeLineEndings(String text) {
