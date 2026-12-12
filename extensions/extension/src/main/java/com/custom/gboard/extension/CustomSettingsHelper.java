@@ -4,6 +4,8 @@ import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -30,6 +32,7 @@ import android.text.method.PasswordTransformationMethod;
 import android.text.method.SingleLineTransformationMethod;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -817,6 +820,110 @@ public final class CustomSettingsHelper {
                     "Gemini Action 2",
                     "systemInstruction defining Gemini's role, tone, and output rules for Action 2 (userContent extracted from clipboard text with optional custom instruction added in input field).",
                     geminiAction2Input,
+                    primaryText,
+                    helperText,
+                    rippleColor);
+
+            snippetsCard.addView(createInnerDivider(activity, dividerColor));
+
+            // --- Item 1.4b: Gemini Last Log [collapsible, read-only, Copy/Clear] ---
+            LinearLayout lastLogBody = new LinearLayout(activity);
+            lastLogBody.setOrientation(LinearLayout.VERTICAL);
+            lastLogBody.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            final EditText lastLogView = createStyledInput(
+                    activity,
+                    GeminiHelper.getLastLog(activity),
+                    "No Gemini activity logged yet.",
+                    InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE,
+                    primaryText,
+                    hintText,
+                    inputBg);
+            lastLogView.setLines(5);
+            lastLogView.setMinLines(5);
+            lastLogView.setMaxLines(5);
+            lastLogView.setGravity(Gravity.TOP | Gravity.START);
+            lastLogView.setVerticalScrollBarEnabled(true);
+            lastLogView.setKeyListener(null);
+            lastLogView.setTextIsSelectable(true);
+            lastLogView.setCursorVisible(false);
+            lastLogView.setOnTouchListener(new View.OnTouchListener() {
+                @Override
+                public boolean onTouch(View v, MotionEvent event) {
+                    if (v.canScrollVertically(1) || v.canScrollVertically(-1)) {
+                        v.getParent().requestDisallowInterceptTouchEvent(
+                                event.getAction() != MotionEvent.ACTION_UP
+                                        && event.getAction() != MotionEvent.ACTION_CANCEL);
+                    }
+                    return false;
+                }
+            });
+            LinearLayout.LayoutParams lastLogViewParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lastLogViewParams.topMargin = dp(activity, 12);
+            lastLogView.setLayoutParams(lastLogViewParams);
+            lastLogBody.addView(lastLogView);
+
+            LinearLayout lastLogActionsRow = new LinearLayout(activity);
+            lastLogActionsRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lastLogActionsParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lastLogActionsParams.topMargin = dp(activity, 10);
+            lastLogActionsRow.setLayoutParams(lastLogActionsParams);
+
+            Button copyLogButton = createPillButton(
+                    activity, "Copy", tonalButtonBg, tonalButtonText, rippleColor);
+            copyLogButton.setLayoutParams(new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            copyLogButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    String logText = lastLogView.getText().toString();
+                    if (logText.isEmpty()) {
+                        Toast.makeText(activity, "Nothing to copy", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        ClipboardManager cm = (ClipboardManager) activity.getSystemService(
+                                Context.CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText("Gemini Last Log", logText));
+                            Toast.makeText(activity, "Copied to clipboard", Toast.LENGTH_SHORT).show();
+                        }
+                    } catch (Throwable ignored) {
+                        Toast.makeText(activity, "Unable to copy", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+            lastLogActionsRow.addView(copyLogButton);
+
+            Button clearLogButton = createPillButton(
+                    activity, "Clear", tonalButtonBg, tonalButtonText, rippleColor);
+            LinearLayout.LayoutParams clearLogParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            clearLogParams.leftMargin = dp(activity, 10);
+            clearLogButton.setLayoutParams(clearLogParams);
+            clearLogButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    GeminiHelper.clearLastLog(activity);
+                    lastLogView.setText("");
+                    Toast.makeText(activity, "Gemini log cleared", Toast.LENGTH_SHORT).show();
+                }
+            });
+            lastLogActionsRow.addView(clearLogButton);
+            lastLogBody.addView(lastLogActionsRow);
+
+            addCollapsibleSubsection(
+                    activity,
+                    snippetsCard,
+                    "Gemini Last Log",
+                    "Latest Gemini API result, fallback notes, and error details.",
+                    lastLogBody,
                     primaryText,
                     helperText,
                     rippleColor);
