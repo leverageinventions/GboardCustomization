@@ -124,6 +124,7 @@ private fun Method.isStatic(): Boolean = AccessFlags.STATIC.isSet(accessFlags)
 private fun Method.isPublic(): Boolean = AccessFlags.PUBLIC.isSet(accessFlags)
 private fun Method.isFinal(): Boolean = AccessFlags.FINAL.isSet(accessFlags)
 private fun Method.isConstructor(): Boolean = name == "<init>" || name == "<clinit>"
+private fun Method.isSyntheticOrBridge(): Boolean = AccessFlags.SYNTHETIC.isSet(accessFlags) || AccessFlags.BRIDGE.isSet(accessFlags)
 private fun Method.paramTypeStrings(): List<String> = parameterTypes.map { it.toString() }
 private fun Method.instructionList(): List<Instruction> =
     implementation?.instructions?.toList().orEmpty()
@@ -343,18 +344,56 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
         ?: error("KeyShortcut: could not uniquely resolve ActionBuilder actionType field")
     val actionBuilderIconsField = actionBuilderClass.instanceFields().singleOrNull { it.type == "[I" }
         ?: error("KeyShortcut: could not uniquely resolve ActionBuilder icons field")
-    val buildActionMethod = actionBuilderClass.methods.singleOrNull {
-        !it.isStatic() && !it.isConstructor() && it.parameterTypes.isEmpty() && it.returnType == ACTION_DEF_DESC
-    } ?: error("KeyShortcut: could not uniquely resolve ActionBuilder build method")
-    val copyActionMethod = actionBuilderClass.methods.singleOrNull {
-        !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(ACTION_DEF_DESC)
-    } ?: error("KeyShortcut: could not uniquely resolve ActionBuilder copy method")
-    val setActionEntriesMethod = actionBuilderClass.methods.singleOrNull {
-        !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(actionEntryArrayDesc)
-    } ?: error("KeyShortcut: could not uniquely resolve ActionBuilder setActionEntries method")
-    val setPopupLabelsMethod = actionBuilderClass.methods.singleOrNull {
-        !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf("[Ljava/lang/String;")
-    } ?: error("KeyShortcut: could not uniquely resolve ActionBuilder setPopupLabels method")
+    val buildActionCandidates = actionBuilderClass.methods.filter {
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.parameterTypes.isEmpty() && it.returnType == ACTION_DEF_DESC
+    }
+    val buildActionMethod = buildActionCandidates.singleOrNull()
+        ?: buildActionCandidates.maxByOrNull { it.instructionList().size }
+        ?: error("KeyShortcut: could not resolve ActionBuilder build method")
+
+    val copyActionCandidates = actionBuilderClass.methods.filter {
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.paramTypeStrings() == listOf(ACTION_DEF_DESC)
+    }
+    val copyActionMethod = copyActionCandidates.singleOrNull()
+        ?: copyActionCandidates
+            .filter { candidate ->
+                candidate.referencedFields(Opcode.IGET).any {
+                    it.definingClass == ACTION_DEF_DESC && it.name == actionPopupLayoutFieldName
+                } && candidate.referencedFields(Opcode.IPUT_OBJECT).any {
+                    it.definingClass == actionBuilderClass.type && it.name == actionBuilderTypeField.name
+                }
+            }
+            .maxByOrNull { candidate ->
+                candidate.referencedFields().count { it.definingClass == ACTION_DEF_DESC }
+            }
+        ?: copyActionCandidates.maxByOrNull { candidate ->
+            candidate.referencedFields().count { it.definingClass == ACTION_DEF_DESC }
+        }
+        ?: error("KeyShortcut: could not resolve ActionBuilder copy method")
+
+    val setActionEntriesCandidates = actionBuilderClass.methods.filter {
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.paramTypeStrings() == listOf(actionEntryArrayDesc)
+    }
+    val setActionEntriesMethod = setActionEntriesCandidates.singleOrNull()
+        ?: setActionEntriesCandidates
+            .filter { it.returnType == "V" }
+            .minByOrNull { it.instructionList().size }
+        ?: setActionEntriesCandidates.minByOrNull { it.instructionList().size }
+        ?: error("KeyShortcut: could not resolve ActionBuilder setActionEntries method")
+
+    val setPopupLabelsCandidates = actionBuilderClass.methods.filter {
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.paramTypeStrings() == listOf("[Ljava/lang/String;")
+    }
+    val setPopupLabelsMethod = setPopupLabelsCandidates.singleOrNull()
+        ?: setPopupLabelsCandidates
+            .filter { it.returnType == "V" }
+            .minByOrNull { it.instructionList().size }
+        ?: setPopupLabelsCandidates.minByOrNull { it.instructionList().size }
+        ?: error("KeyShortcut: could not resolve ActionBuilder setPopupLabels method")
 
     // Trace ActionDef.popupLayoutId -> ActionBuilder.popupLayout inside copyActionMethod.
     val actionBuilderPopupLayoutFieldName = run {
@@ -394,23 +433,45 @@ private fun resolveAllBindings(allClasses: Map<String, ClassDef>): ResolvedBindi
             cls.methods.any { !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(ACTION_DEF_DESC) }
     } ?: error("KeyShortcut: could not resolve MetadataBuilder class")
 
-    val metadataBuilderBuildMethod = metadataBuilderClass.methods.singleOrNull {
-        !it.isStatic() && !it.isConstructor() && it.parameterTypes.isEmpty() && it.returnType == SOFT_KEY_DEF_DESC
-    } ?: error("KeyShortcut: could not uniquely resolve MetadataBuilder build method")
+    val metadataBuilderBuildCandidates = metadataBuilderClass.methods.filter {
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.parameterTypes.isEmpty() && it.returnType == SOFT_KEY_DEF_DESC
+    }
+    val metadataBuilderBuildMethod = metadataBuilderBuildCandidates.singleOrNull()
+        ?: metadataBuilderBuildCandidates.maxByOrNull { it.instructionList().size }
+        ?: error("KeyShortcut: could not resolve MetadataBuilder build method")
 
     val metadataBuilderCopyCandidates = metadataBuilderClass.methods.filter {
-        !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(SOFT_KEY_DEF_DESC)
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.paramTypeStrings() == listOf(SOFT_KEY_DEF_DESC)
     }
     val metadataBuilderCopyMethod = metadataBuilderCopyCandidates.singleOrNull()
-        ?: metadataBuilderCopyCandidates.firstOrNull { it.returnType == "V" }
-        ?: error("KeyShortcut: could not uniquely resolve MetadataBuilder copy method")
+        ?: metadataBuilderCopyCandidates
+            .filter { it.returnType == "V" }
+            .maxByOrNull { candidate ->
+                candidate.referencedFields().count { it.definingClass == SOFT_KEY_DEF_DESC }
+            }
+        ?: metadataBuilderCopyCandidates.maxByOrNull { candidate ->
+            candidate.referencedFields().count { it.definingClass == SOFT_KEY_DEF_DESC }
+        }
+        ?: error("KeyShortcut: could not resolve MetadataBuilder copy method")
 
     val metadataBuilderPutActionCandidates = metadataBuilderClass.methods.filter {
-        !it.isStatic() && !it.isConstructor() && it.paramTypeStrings() == listOf(ACTION_DEF_DESC)
+        !it.isStatic() && !it.isConstructor() && !it.isSyntheticOrBridge() &&
+            it.paramTypeStrings() == listOf(ACTION_DEF_DESC)
     }
     val metadataBuilderPutActionMethod = metadataBuilderPutActionCandidates.singleOrNull()
-        ?: metadataBuilderPutActionCandidates.firstOrNull { it.returnType == "V" }
-        ?: error("KeyShortcut: could not uniquely resolve MetadataBuilder putAction method")
+        ?: metadataBuilderPutActionCandidates
+            .filter { it.returnType == "V" }
+            .filterNot { candidate ->
+                candidate.invokedMethods().any { it.definingClass == actionBuilderClass.type }
+            }
+            .minByOrNull { it.instructionList().size }
+        ?: metadataBuilderPutActionCandidates
+            .filter { it.returnType == "V" }
+            .minByOrNull { it.instructionList().size }
+        ?: metadataBuilderPutActionCandidates.minByOrNull { it.instructionList().size }
+        ?: error("KeyShortcut: could not resolve MetadataBuilder putAction method")
 
     // 7. Event class and InputMethodService event dispatcher method.
     val eventClass = allClasses.values.singleOrNull { cls ->
