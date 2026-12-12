@@ -12,11 +12,16 @@ import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.Future;
 
@@ -376,10 +381,14 @@ public final class KeyShortcutRuntime {
         private final Field actionBuilderPopupLayoutField;
         private final Method copyActionMethod;
         private final Method buildActionMethod;
-        private final Constructor<?> metadataBuilderConstructor;
-        private final Method copyMetadataMethod;
-        private final Method putActionMethod;
-        private final Method buildMetadataMethod;
+        private static final int SOFT_KEY_PARAM_COUNT = 10;
+        private static final int SOFT_KEY_ACTIONS_PARAM_INDEX = 3;
+
+        private final Constructor<?> softKeyConstructor;
+        private final Field[] softKeyFields;
+        private final Field softKeyActionDefsField;
+        private final Method immutableListCopyOf;
+        private final Field actionTypeField;
         private final Field eventActionTypeField;
         private final Field eventEntriesField;
         private final Field eventMetadataField;
@@ -398,7 +407,6 @@ public final class KeyShortcutRuntime {
             actionEntryClass = loadClass(loader, cfg, "actionEntryClass");
             Class<?> intentionClass = loadClass(loader, cfg, "intentionClass");
             Class<?> actionBuilderClass = loadClass(loader, cfg, "actionBuilderClass");
-            Class<?> metadataBuilderClass = loadClass(loader, cfg, "metadataBuilderClass");
             Class<?> eventClass = loadClass(loader, cfg, "eventClass");
             Class<?> pointerTrackerClass = loadClass(loader, cfg, "pointerTrackerClass");
 
@@ -432,13 +440,16 @@ public final class KeyShortcutRuntime {
             copyActionMethod = method(actionBuilderClass, cfg, "copyActionMethod", actionDefClass);
             buildActionMethod = method(actionBuilderClass, cfg, "buildActionMethod");
 
-            metadataBuilderConstructor = metadataBuilderClass.getDeclaredConstructor();
-            metadataBuilderConstructor.setAccessible(true);
-            copyMetadataMethod = method(
-                    metadataBuilderClass, cfg, "metadataBuilderCopyMethod", softKeyDefClass);
-            putActionMethod = method(
-                    metadataBuilderClass, cfg, "metadataBuilderPutActionMethod", actionDefClass);
-            buildMetadataMethod = method(metadataBuilderClass, cfg, "metadataBuilderBuildMethod");
+            softKeyConstructor = resolveSoftKeyConstructor(softKeyDefClass);
+            Class<?>[] softKeyParamTypes = softKeyConstructor.getParameterTypes();
+            Class<?> composeType = softKeyParamTypes[0];
+            Class<?> immutableListType = softKeyParamTypes[SOFT_KEY_ACTIONS_PARAM_INDEX];
+            immutableListCopyOf = resolveImmutableListCopyOf(immutableListType);
+            softKeyFields = resolveSoftKeyFields(
+                    softKeyDefClass, softKeyConstructor, composeType, immutableListCopyOf);
+            softKeyActionDefsField = softKeyFields[SOFT_KEY_ACTIONS_PARAM_INDEX];
+            actionTypeField = uniqueInstanceField(
+                    actionDefClass, "actionType", f -> f.getType() == actionTypeClass);
 
             eventActionTypeField = field(eventClass, cfg, "eventActionTypeField");
             eventEntriesField = field(eventClass, cfg, "eventEntriesField");
@@ -526,10 +537,35 @@ public final class KeyShortcutRuntime {
                 return null;
             }
 
-            Object metadataBuilder = metadataBuilderConstructor.newInstance();
-            copyMetadataMethod.invoke(metadataBuilder, metadata);
-            putActionMethod.invoke(metadataBuilder, patchedAction);
-            Object rebuilt = buildMetadataMethod.invoke(metadataBuilder);
+            Object rawActions = softKeyActionDefsField.get(metadata);
+            if (!(rawActions instanceof List<?>)) {
+                return null;
+            }
+            List<?> existingActions = (List<?>) rawActions;
+            List<Object> rebuiltActions = new ArrayList<>(existingActions.size() + 1);
+            boolean replacedLongPress = false;
+            for (int i = 0; i < existingActions.size(); i++) {
+                Object action = existingActions.get(i);
+                if (!replacedLongPress
+                        && action != null
+                        && actionTypeField.get(action) == longPressActionType) {
+                    rebuiltActions.add(patchedAction);
+                    replacedLongPress = true;
+                } else {
+                    rebuiltActions.add(action);
+                }
+            }
+            if (!replacedLongPress) {
+                rebuiltActions.add(patchedAction);
+            }
+
+            Object[] softKeyArgs = new Object[SOFT_KEY_PARAM_COUNT];
+            for (int i = 0; i < SOFT_KEY_PARAM_COUNT; i++) {
+                softKeyArgs[i] = i == SOFT_KEY_ACTIONS_PARAM_INDEX
+                        ? immutableListCopyOf.invoke(null, rebuiltActions)
+                        : softKeyFields[i].get(metadata);
+            }
+            Object rebuilt = softKeyConstructor.newInstance(softKeyArgs);
             if (rebuilt == null || exactActionLookupMethod.invoke(rebuilt, pressActionType) == null) {
                 Log.e(TAG, "Rebuilt SoftKeyDef lost PRESS action; keeping stock metadata");
                 return null;
@@ -700,6 +736,160 @@ public final class KeyShortcutRuntime {
                 throw new IllegalStateException("Missing KeyShortcut binding: " + key);
             }
             return value;
+        }
+
+        private interface FieldPredicate {
+            boolean matches(Field field) throws ReflectiveOperationException;
+        }
+
+        private static Constructor<?> resolveSoftKeyConstructor(Class<?> softKeyDefClass)
+                throws ReflectiveOperationException {
+            Constructor<?> found = null;
+            for (Constructor<?> candidate : softKeyDefClass.getDeclaredConstructors()) {
+                if (candidate.isSynthetic()) {
+                    continue;
+                }
+                Class<?>[] p = candidate.getParameterTypes();
+                if (p.length == SOFT_KEY_PARAM_COUNT
+                        && !p[0].isPrimitive() && !p[0].isArray() && p[0] != String.class
+                        && p[1] == int.class && p[2] == int.class
+                        && List.class.isAssignableFrom(p[3])
+                        && p[4] == p[3]
+                        && p[5] == int[].class
+                        && p[6] == p[3]
+                        && p[7] == int[].class
+                        && p[8] == String.class
+                        && p[9] == String.class) {
+                    if (found != null) {
+                        throw new NoSuchMethodException("Ambiguous SoftKeyDef primary constructor");
+                    }
+                    found = candidate;
+                }
+            }
+            if (found == null) {
+                throw new NoSuchMethodException("SoftKeyDef primary constructor missing");
+            }
+            found.setAccessible(true);
+            return found;
+        }
+
+        private static Method resolveImmutableListCopyOf(Class<?> listClass)
+                throws ReflectiveOperationException {
+            Method found = null;
+            for (Method method : listClass.getDeclaredMethods()) {
+                if (!Modifier.isStatic(method.getModifiers())
+                        || !Modifier.isPublic(method.getModifiers())
+                        || method.getReturnType() != listClass) {
+                    continue;
+                }
+                Class<?>[] p = method.getParameterTypes();
+                if (p.length == 1 && p[0] == Collection.class) {
+                    if (found != null) {
+                        throw new NoSuchMethodException("Ambiguous ImmutableList.copyOf(Collection)");
+                    }
+                    found = method;
+                }
+            }
+            if (found == null) {
+                throw new NoSuchMethodException(
+                        "ImmutableList.copyOf(Collection) missing in " + listClass.getName());
+            }
+            found.setAccessible(true);
+            return found;
+        }
+
+        private static Field[] resolveSoftKeyFields(
+                Class<?> softKeyDefClass,
+                Constructor<?> constructor,
+                Class<?> composeType,
+                Method copyOf)
+                throws ReflectiveOperationException {
+            Object composeProbe = null;
+            for (Field field : softKeyDefClass.getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers()) && field.getType() == composeType) {
+                    field.setAccessible(true);
+                    Object value = field.get(null);
+                    if (value != null) {
+                        composeProbe = value;
+                        break;
+                    }
+                }
+            }
+            if (composeProbe == null) {
+                throw new IllegalStateException("SoftKeyDef compose static constant missing");
+            }
+
+            Object probeActions = copyOf.invoke(null, Collections.singletonList(new Object()));
+            Object probeLabels = copyOf.invoke(null, Collections.singletonList(new Object()));
+            int[] probeLabelLocs = new int[] {0x3311};
+            Object probeIcons = copyOf.invoke(null, Collections.singletonList(new Object()));
+            int[] probeIconLocs = new int[] {0x4422};
+            String probeContentDesc = new String("probe_content_desc");
+            String probeAdditionalDesc = new String("probe_additional_desc");
+            int probeKeyId = 0x1101;
+            int probeLayoutId = 0x2202;
+
+            Object probe = constructor.newInstance(
+                    composeProbe, probeKeyId, probeLayoutId,
+                    probeActions, probeLabels, probeLabelLocs,
+                    probeIcons, probeIconLocs, probeContentDesc, probeAdditionalDesc);
+
+            final Object finalComposeProbe = composeProbe;
+            Field[] mapped = new Field[SOFT_KEY_PARAM_COUNT];
+            mapped[0] = uniqueInstanceField(softKeyDefClass, "compose",
+                    f -> f.getType() == composeType && f.get(probe) == finalComposeProbe);
+            mapped[1] = uniqueInstanceField(softKeyDefClass, "keyId",
+                    f -> f.getType() == int.class && f.getInt(probe) == probeKeyId);
+            mapped[2] = uniqueInstanceField(softKeyDefClass, "layoutId",
+                    f -> f.getType() == int.class && f.getInt(probe) == probeLayoutId);
+            mapped[3] = uniqueInstanceField(softKeyDefClass, "actionDefs",
+                    f -> f.get(probe) == probeActions);
+            mapped[4] = uniqueInstanceField(softKeyDefClass, "labels",
+                    f -> f.get(probe) == probeLabels);
+            mapped[5] = uniqueInstanceField(softKeyDefClass, "labelLocations",
+                    f -> f.get(probe) == probeLabelLocs);
+            mapped[6] = uniqueInstanceField(softKeyDefClass, "icons",
+                    f -> f.get(probe) == probeIcons);
+            mapped[7] = uniqueInstanceField(softKeyDefClass, "iconLocations",
+                    f -> f.get(probe) == probeIconLocs);
+            mapped[8] = uniqueInstanceField(softKeyDefClass, "contentDescription",
+                    f -> f.get(probe) == probeContentDesc);
+            mapped[9] = uniqueInstanceField(softKeyDefClass, "additionalDescription",
+                    f -> f.get(probe) == probeAdditionalDesc);
+
+            Set<Field> distinct = new HashSet<>();
+            for (Field field : mapped) {
+                if (field == null || !distinct.add(field)) {
+                    throw new NoSuchFieldException("Duplicate or missing mapped SoftKeyDef field");
+                }
+            }
+            return mapped;
+        }
+
+        private static Field uniqueInstanceField(
+                Class<?> owner, String role, FieldPredicate predicate)
+                throws ReflectiveOperationException {
+            Field found = null;
+            for (Field field : owner.getDeclaredFields()) {
+                int mods = field.getModifiers();
+                if (Modifier.isStatic(mods) || Modifier.isTransient(mods)) {
+                    continue;
+                }
+                field.setAccessible(true);
+                if (!predicate.matches(field)) {
+                    continue;
+                }
+                if (found != null) {
+                    throw new NoSuchFieldException(
+                            "Ambiguous " + role + " field in " + owner.getName());
+                }
+                found = field;
+            }
+            if (found == null) {
+                throw new NoSuchFieldException(
+                        "Missing " + role + " field in " + owner.getName());
+            }
+            return found;
         }
 
         @SuppressWarnings({"rawtypes", "unchecked"})
